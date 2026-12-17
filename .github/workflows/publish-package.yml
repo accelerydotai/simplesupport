@@ -36,6 +36,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 0
           ref: refs/tags/${{ steps.release.outputs.tag }}
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -44,10 +45,8 @@ jobs:
           package-manager-cache: false
           registry-url: https://npm.pkg.github.com
 
-      - run: npm ci
-      - run: npm test
-
-      - name: Scope the release package to the organization
+      - name: Verify release and select npm dist-tag
+        id: version
         env:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
@@ -56,6 +55,22 @@ jobs:
             echo "Use tag v$version for the version in package.json." >&2
             exit 1
           fi
+          if [[ "${version%%+*}" == *-* ]]; then
+            dist_tag=next
+          else
+            if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+              echo 'Stable releases must point to a commit on main. Use a prerelease version for previews.' >&2
+              exit 1
+            fi
+            dist_tag=latest
+          fi
+          printf 'dist_tag=%s\n' "$dist_tag" >> "$GITHUB_OUTPUT"
+
+      - run: npm ci
+      - run: npm test
+
+      - name: Scope the release package to the organization
+        run: |
           owner=$(node -p 'process.env.GITHUB_REPOSITORY_OWNER.toLowerCase()')
           npm pkg set "name=@$owner/simplesupport" \
             "repository.type=git" "repository.url=git+https://github.com/$GITHUB_REPOSITORY.git"
@@ -63,4 +78,5 @@ jobs:
       - name: Publish to GitHub Packages
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: npm publish
+          DIST_TAG: ${{ steps.version.outputs.dist_tag }}
+        run: npm publish --tag "$DIST_TAG"

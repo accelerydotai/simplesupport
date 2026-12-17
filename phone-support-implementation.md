@@ -46,6 +46,8 @@ For a custom ticket adapter, set `ticket: { type: 'custom', destination, label }
 
 The [publish workflow](.github/workflows/publish-package.yml) publishes the private npm package `@accelerydotai/simplesupport` from `accelerydotai/simplesupport`. Push a tag matching the version in `package.json`, such as `v0.1.0`. For an existing tag, run the workflow manually or push a branch named `publish/<tag>`. The workflow tests the source, links the package to the source repository, and publishes with its GitHub Actions token. [GitHub Packages npm registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry)
 
+Follow the [npm release policy](https://github.com/accelerydotai/simplesupport/blob/main/AGENTS.md#npm-releases) when choosing a version. Publish a preview with a prerelease version such as `0.2.0-rc.1` and the matching Git tag `v0.2.0-rc.1`. The workflow publishes it to `next`. Once the release is production-ready, merge the changes and the stable version into `main`, then tag that commit with the matching stable tag, such as `v0.2.0`. The workflow checks that the tagged commit is on `main` before publishing a stable version to `latest`. [npm distribution tags](https://docs.npmjs.com/adding-dist-tags-to-packages)
+
 ## Install in a new project
 
 Use Node.js 22 or newer. In the application root, add these lines to `.npmrc`. Keep the token reference literal in the file.

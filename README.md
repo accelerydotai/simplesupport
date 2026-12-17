@@ -1,0 +1,36 @@
+# SimpleSupport
+
+SimpleSupport adds phone support to Node.js applications. It handles Twilio call routing and recording consent, transcribes completed calls, and files support summaries as issues in a configured private GitHub repository. It also provides an authenticated API for product-specific support actions.
+
+The npm package `@accelerydotai/simplesupport` is hosted on GitHub Packages and includes the Node.js runtime, a Terraform module for Google Cloud, and deployment examples.
+
+## Install
+
+Use Node.js 22 or newer. Add these settings to the consuming application's `.npmrc`.
+
+```ini
+@accelerydotai:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
+```
+
+Set `NODE_AUTH_TOKEN` to a GitHub classic personal access token with `read:packages` and access to the package. For GitHub Actions, grant the consuming repository read access in the package settings and use its GitHub Actions token with `packages: read`. [GitHub Packages authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry#authenticating-to-github-packages)
+
+```sh
+npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@0.1.0
+```
+
+The alias lets the application import `simplesupport` and load Terraform from `node_modules/simplesupport/terraform`. Install `zod@4` if you use the sample custom action.
+
+## Configure and deploy
+
+Copy the sample product configuration, Dockerfile, and Terraform root into the consuming application. The Terraform module provisions Cloud Run services for intake, recording processing, and the agent API in an existing Google Cloud project. Deploy from a workstation or with the reusable GitHub Actions workflow. [Installation and deployment guide](phone-support-implementation.md#install-in-a-new-project)
+
+For an existing Node.js HTTP server, use `createSupportHandler(config)` to mount the support routes. Use `defineSupportAction` to add an action and enable it in the product registry. [Agent API and custom actions](phone-support-implementation.md#agent-capabilities)
+
+## Releases
+
+SimpleSupport uses semantic versioning. Production releases are published to `latest` from `main`. Prereleases use versions such as `0.2.0-rc.1` and are published to `next`. [Release policy](https://github.com/accelerydotai/simplesupport/blob/main/AGENTS.md#npm-releases) · [Publishing guide](phone-support-implementation.md#release-to-github-packages)
+
+## License
+
+[GNU General Public License v3.0](LICENSE)
