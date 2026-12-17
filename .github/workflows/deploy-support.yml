@@ -1,0 +1,183 @@
+name: Deploy SimpleSupport
+
+on:
+  workflow_call:
+    inputs:
+      project_id:
+        description: Google Cloud project for the support deployment
+        type: string
+        required: true
+      workload_identity_provider:
+        description: Full Google Workload Identity provider resource name
+        type: string
+        required: true
+      deploy_service_account:
+        description: Google service account email for Terraform and Artifact Registry
+        type: string
+        required: true
+      state_bucket:
+        description: Existing GCS bucket for Terraform state
+        type: string
+        required: true
+      state_prefix:
+        description: Unique state prefix for this deployment
+        type: string
+        required: true
+      terraform_directory:
+        description: Terraform root in the caller's repository
+        type: string
+        default: example/deployment
+      dockerfile:
+        description: Dockerfile in the caller's repository, built from its root
+        type: string
+        default: example/Dockerfile
+      install_node_dependencies:
+        description: Install the caller's npm dependencies when Terraform sources the bundled module
+        type: boolean
+        default: false
+      bootstrap_only:
+        description: Provision the shared resources and credential slots before the first deployment
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: read
+  id-token: write
+
+concurrency:
+  group: simplesupport-${{ inputs.state_bucket }}-${{ inputs.state_prefix }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEPLOY_PROJECT: ${{ inputs.project_id }}
+      TF_DIRECTORY: ${{ inputs.terraform_directory }}
+      TF_STATE_BUCKET: ${{ inputs.state_bucket }}
+      TF_STATE_PREFIX: ${{ inputs.state_prefix }}
+      TF_IN_AUTOMATION: 'true'
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: ${{ inputs.install_node_dependencies }}
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Install npm dependencies for Terraform
+        if: ${{ inputs.install_node_dependencies }}
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+        run: npm ci --ignore-scripts
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
+        with:
+          terraform_version: '1.17.2'
+          terraform_wrapper: false
+
+      - name: Build support image
+        if: ${{ !inputs.bootstrap_only }}
+        env:
+          DOCKERFILE: ${{ inputs.dockerfile }}
+          NODE_AUTH_TOKEN: ${{ github.token }}
+        run: |
+          docker build --platform linux/amd64 --file "$DOCKERFILE" --tag simplesupport:ci \
+            --secret id=github_packages_token,env=NODE_AUTH_TOKEN .
+
+      - name: Authenticate to Google Cloud
+        id: google
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          project_id: ${{ inputs.project_id }}
+          workload_identity_provider: ${{ inputs.workload_identity_provider }}
+          service_account: ${{ inputs.deploy_service_account }}
+          token_format: access_token
+
+      - name: Initialize Terraform state
+        run: |
+          : "${TF_STATE_BUCKET:?Set the Terraform state bucket}" "${TF_STATE_PREFIX:?Set a unique Terraform state prefix}"
+          export TF_DATA_DIR="$RUNNER_TEMP/simplesupport-terraform"
+          printf 'TF_DATA_DIR=%s\n' "$TF_DATA_DIR" >> "$GITHUB_ENV"
+          terraform -chdir="$TF_DIRECTORY" init -input=false \
+            -backend-config="bucket=$TF_STATE_BUCKET" -backend-config="prefix=$TF_STATE_PREFIX"
+          if ! jq -e --arg bucket "$TF_STATE_BUCKET" --arg prefix "$TF_STATE_PREFIX" \
+            '.backend.type == "gcs" and .backend.config.bucket == $bucket and .backend.config.prefix == $prefix' \
+            "$TF_DATA_DIR/terraform.tfstate" >/dev/null; then
+            echo 'Configure a GCS backend in the Terraform root before running this workflow.' >&2
+            exit 1
+          fi
+
+      - name: Read deployment state
+        id: state
+        run: |
+          state=$(terraform -chdir="$TF_DIRECTORY" show -json)
+          repository=$(jq -r '.values.outputs.support.value.artifact_repository // empty' <<< "$state")
+          if [[ -n "$repository" ]]; then
+            if ! [[ "$repository" =~ ^[a-z0-9-]+-docker\.pkg\.dev/([a-z0-9-]+)/[a-z0-9-]+$ &&
+                    "${BASH_REMATCH[1]}" == "$DEPLOY_PROJECT" ]]; then
+              echo 'Expected an Artifact Registry repository in the deployment project.' >&2
+              exit 1
+            fi
+          fi
+          has_services=$(jq -r '
+            .values.outputs.support.value.worker_url != null or
+            any(.values.root_module | recurse(.child_modules[]?) | .resources[]?;
+                .type == "google_cloud_run_v2_service" and .name == "support")
+          ' <<< "$state")
+          printf 'artifact_repository=%s\n' "$repository" >> "$GITHUB_OUTPUT"
+          printf 'has_services=%s\n' "$has_services" >> "$GITHUB_OUTPUT"
+
+      - name: Bootstrap GCP resources
+        if: ${{ inputs.bootstrap_only }}
+        env:
+          HAS_SERVICES: ${{ steps.state.outputs.has_services }}
+        run: |
+          if [[ "$HAS_SERVICES" == true ]]; then
+            echo 'This deployment is active. Run with bootstrap_only disabled to update it.' >&2
+            exit 1
+          fi
+          bootstrap_vars="$RUNNER_TEMP/simplesupport-bootstrap.tfvars.json"
+          printf '{"image":null}\n' > "$bootstrap_vars"
+          terraform -chdir="$TF_DIRECTORY" apply -input=false -auto-approve -lock-timeout=5m \
+            -var="project_id=$DEPLOY_PROJECT" -var-file="$bootstrap_vars"
+          terraform -chdir="$TF_DIRECTORY" output -json support | jq '.secret_ids, .artifact_repository'
+
+      - name: Push support image
+        if: ${{ !inputs.bootstrap_only }}
+        id: image
+        env:
+          ARTIFACT_REPOSITORY: ${{ steps.state.outputs.artifact_repository }}
+          ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
+        run: |
+          if [[ -z "$ARTIFACT_REPOSITORY" ]]; then
+            echo 'Run the workflow with bootstrap_only enabled to provision Artifact Registry first.' >&2
+            exit 1
+          fi
+          image="$ARTIFACT_REPOSITORY/simplesupport"
+          tag="$image:$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          printf '%s' "$ACCESS_TOKEN" | docker login "${ARTIFACT_REPOSITORY%%/*}" \
+            --username oauth2accesstoken --password-stdin
+          docker tag simplesupport:ci "$tag"
+          docker push "$tag"
+          digest=$(docker image inspect "$tag" | jq -er --arg image "$image" \
+            '.[0].RepoDigests[] | select(startswith($image + "@sha256:"))')
+          printf 'reference=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy Cloud Run services
+        if: ${{ !inputs.bootstrap_only }}
+        env:
+          DEPLOY_IMAGE: ${{ steps.image.outputs.reference }}
+        run: |
+          terraform -chdir="$TF_DIRECTORY" apply -input=false -auto-approve -lock-timeout=5m \
+            -var="project_id=$DEPLOY_PROJECT" -var="image=$DEPLOY_IMAGE"
+          terraform -chdir="$TF_DIRECTORY" output -json support | jq '{twilio_voice_webhook, worker_url, agent_url}'

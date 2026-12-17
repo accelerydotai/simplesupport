@@ -1,0 +1,25 @@
+name: Deploy phone support
+
+on:
+  workflow_dispatch:
+    inputs:
+      bootstrap_only:
+        description: Provision the foundational GCP resources for the first deployment
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: read
+  id-token: write
+
+jobs:
+  support:
+    uses: ./.github/workflows/deploy-support.yml
+    with:
+      project_id: ${{ vars.SUPPORT_GCP_PROJECT }}
+      workload_identity_provider: ${{ vars.SUPPORT_WORKLOAD_IDENTITY_PROVIDER }}
+      deploy_service_account: ${{ vars.SUPPORT_DEPLOY_SERVICE_ACCOUNT }}
+      state_bucket: ${{ vars.SUPPORT_TF_STATE_BUCKET }}
+      state_prefix: ${{ vars.SUPPORT_TF_STATE_PREFIX }}
+      bootstrap_only: ${{ inputs.bootstrap_only }}

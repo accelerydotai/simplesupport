@@ -1,0 +1,142 @@
+# Phone support implementation
+
+SimpleSupport is a versioned Node.js package embedded by each product. The package also ships a Terraform module that provisions the support services in an existing Google Cloud project. Run the webhook intake, recording worker, and agent API as separate Cloud Run services. Each deployment owns its phone configuration, credentials, data, and ticket destinations.
+
+The host supplies a versioned configuration module and a container image. It can run the bundled entry point or mount `createSupportHandler(config)` at the root of its HTTP application. Each instance selects the intake, worker, or agent role through `SUPPORT_ROLE`. The Terraform module sets the runtime environment, service identities, and IAM permissions. Credentials are added as Secret Manager versions outside Terraform state.
+
+## Configure each product
+
+In `support.config.mjs`, keep a versioned product registry with a stable product ID, spoken name, aliases, support email, forwarding destination reference, and ticket destination and label. Point each Twilio number’s webhooks to its owning product deployment. When one deployment handles several products, map the number to its allowed products and use a short keypad menu. On a dedicated number, select its product directly. Keep phone destinations and credentials in Secret Manager. The caller, transcript, and model cannot choose a destination outside the registry.
+
+## Call flow and consent
+
+1. Twilio sends the inbound call webhook to Cloud Run. Validate the Twilio signature. Select the product before playing the consent prompt.
+2. Play “To speak with support, press 1 to agree to have this call recorded and transcribed for your support case. To decline, press 2. You can also email us at [product support address].”
+3. Accept only an explicit 1 for the current call and prompt. Write the consent event durably before returning the dial instructions. If the write fails, play the email fallback and end the call. For 2, replay the address and hang up. Repeat the prompt once on invalid input or silence, then play the fallback and hang up. No audio capture, transcription, or forwarding takes place on those paths.
+4. Dial the configured phone using Twilio’s dual-channel recording from answer. Have operators agree to the workflow before taking calls. Use a short ring timeout and a press-to-accept prompt before bridging the operator. If no operator accepts, announce the support email and hang up. Twilio can start recording at answer during this screening step. The worker deletes any resulting recording for an unaccepted operator leg directly from Twilio.
+
+Store the call ID, product ID, choice, UTC timestamp, prompt version, and exact wording in a restricted Firestore consent record. Save the recording ID against the call when the callback arrives. Track declined or timed-out calls as operational outcomes without storing their conversation. The recording and transcript usually begin after the keypad choice and the audio expires after 30 days, so keep the consent record independently. Retain consent records and transcripts indefinitely. Keep consent records in Firestore without a TTL and transcripts in a private bucket without an age-based deletion rule. Restrict access and include both in the product’s backup and restore plan. Keep the 30-day deletion rule scoped to raw audio. Have counsel review the prompt, consent requirements, and email-only fallback for the jurisdictions served.
+
+## Recording and ticket processing
+
+1. Accept and validate Twilio’s completed-recording callback. Match the recording to a known, consented call. Queue the download in Cloud Tasks and use the recording ID as the processing key. Cloud Tasks invokes the worker with an OIDC token.
+2. Fetch the media using Twilio credentials and upload it to a private Cloud Storage bucket. Verify the object before deleting the Twilio copy. Retry and alert if cleanup fails. Use a 30-day age-based delete rule, disable soft delete and object versioning on the audio bucket, and verify that backups do not retain audio. Lifecycle deletion is asynchronous. Use a scheduled sweeper if the retention policy requires tighter timing.
+3. Eventarc invokes the authenticated worker when the audio object is finalized. FFmpeg splits the caller and operator channels into mono segments of up to ten minutes. The worker sends each segment to OpenAI transcription. The default model is `gpt-transcribe` and the host may configure a different model. Save the transcript in the separate private bucket configured for indefinite retention. Keep access to audio and transcripts restricted and avoid writing them to application logs. Confirm the provider’s retention settings because sending audio for transcription can create a separate copy outside the bucket.
+4. Generate a short summary with the reported issue, requested outcome, and any commitments. Treat the transcript as untrusted input. File the summary in a dedicated private GitHub support repository with a product label, or configure an adapter for Quackback. Keep raw media, transcripts, and unnecessary personal information out of tickets. The GitHub adapter requires a GitHub App installed on the configured private repository with repository Issues write access. A host may supply the `ticketAdapter` interface for a destination such as Quackback.
+5. Track each stage in Firestore. Serialize processing per recording ID. Add a stable recording reference to the ticket and reconcile against the destination before retrying an ambiguous ticket creation. Alert on failures and provide an operator replay path. A write with an uncertain outcome can be reconciled by the worker using the stable issue marker. A second creation requires operator confirmation as described below.
+
+## Agent capabilities
+
+Each product explicitly enables action names in its `actions` array. Built-in GitHub actions are `get_issue`, `create_issue`, `comment_on_issue`, and `update_issue`. Issue creation adds the configured product label. Reads and mutations of existing issues require that label and exclude pull requests. The caller selects a product and an action. The deployment registry selects the repository and label.
+
+Register custom actions with `defineSupportAction({ name, description, input, run })`. Use a Zod input schema and add the definition to the deployment's top-level `actions` array. A custom action can replace a built-in definition by name. Its handler receives validated input and a context with product ID and name, plus a scoped `issues` client for GitHub products. A custom ticket destination can expose host-defined actions. [Example config](example/support.config.mjs)
+
+The agent service accepts Cloud Run ID tokens from principals in `agent_members`. Each authorized principal can access the enabled actions for every product in the deployment. Deploy separate instances when products require separate caller access.
+
+| Method | Route | Contract |
+| --- | --- | --- |
+| GET | `/support/internal/capabilities?productId=example` | Returns `{ capabilities }` with action names, descriptions, and JSON Schema inputs. |
+| POST | `/support/internal/actions` | Accepts `{ "productId": "example", "action": "get_issue", "input": { "number": 42 } }` and returns `{ result }`. |
+
+Hosts that already authenticate and authorize requests can use `createSupportAgent(config)` directly and call `capabilities(productId)` or `run(productId, action, input)`. The telephone pipeline never supplies its transcripts to these actions. Action calls run once per HTTP request, so callers should check the issue before retrying a create or comment after a timeout.
+
+For a custom ticket adapter, set `ticket: { type: 'custom', destination, label }` on the product and implement async `create({ product, title, body, marker })` and `find({ product, marker, since })`. Persist the marker verbatim, return `{ url, number? }` with an HTTPS URL, and return `null` from `find` only if no matching ticket was found. The host handles the provider's credentials and restricts access to its destinations.
+
+## Release to GitHub Packages
+
+The [publish workflow](.github/workflows/publish-package.yml) publishes the private npm package `@accelerydotai/simplesupport` from `accelerydotai/simplesupport`. Push a tag matching the version in `package.json`, such as `v0.1.0`. The workflow tests the source, links the package to the source repository, and publishes with its GitHub Actions token. [GitHub Packages npm registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry)
+
+## Install in a new project
+
+Use Node.js 22 or newer. In the application root, add these lines to `.npmrc`. Keep the token reference literal in the file.
+
+```ini
+@accelerydotai:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
+```
+
+Set `NODE_AUTH_TOKEN` in your shell to a GitHub personal access token (classic) with `read:packages` and access to the package. Install the pinned version under the local `simplesupport` alias so application imports and the Terraform source path stay the same. Add Zod for the sample custom action. [GitHub Packages authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry#authenticating-to-github-packages)
+
+```sh
+npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@0.1.0 zod@4
+```
+
+Copy the installed example config, Dockerfile, and Terraform root into the application.
+
+```sh
+mkdir -p infra/support
+cp node_modules/simplesupport/example/support.config.mjs ./support.config.mjs
+cp node_modules/simplesupport/example/Dockerfile.consumer ./Dockerfile.support
+cp node_modules/simplesupport/example/deployment/main.tf ./infra/support/main.tf
+```
+
+1. Edit `support.config.mjs` with the incoming Twilio number, support email, forwarding reference, business hours, private GitHub repository, and existing issue label. The forwarding phone number goes in Secret Manager.
+2. In `infra/support/main.tf`, change the module's `source` to `"../../node_modules/simplesupport/terraform"`. Keep the `support` output so deployment can read the resource names.
+3. Add `infra/support/terraform.tfvars` with the target `project_id` and `twilio_account_sid`. Set `agent_members`, `operator_members`, and `notification_channels` as needed.
+4. Commit the npm lockfile and the token-reference `.npmrc`. Keep `.npmrc` in the Docker build context and exclude `node_modules`, `.git`, local Terraform state, and credential files with `.dockerignore`. The support image runs the installed `simplesupport` executable using your `support.config.mjs`.
+
+For direct integration into a Node HTTP server, import `createSupportHandler` from `simplesupport` and mount it at the application root. The supplied Dockerfile is ready for the separate support services.
+
+## Deploy
+
+Use an existing billed Google Cloud project, a Twilio number, and an OpenAI project. Choose the manual steps below or [deploy from GitHub Actions](#deploy-from-github-actions). The manual commands use `infra/support` and `Dockerfile.support` from the install walkthrough. In a SimpleSupport checkout, use `example/deployment` and `example/Dockerfile` instead.
+
+1. Authenticate Terraform with Google Application Default Credentials for the target project. Run `terraform -chdir=infra/support init`.
+2. Run `terraform -chdir=infra/support apply` with `image` unset for the initial bootstrap. This provisions an Artifact Registry repository, named Firestore database, audio and transcript buckets, Cloud Tasks queue, service accounts, and Secret Manager slots. Use a shared state backend when multiple operators manage the deployment. Run `terraform -chdir=infra/support output support` to see the resource names.
+3. Add the secret versions from the `support.secret_ids` output. Use `gcloud secrets versions add SECRET_ID --project PROJECT_ID --data-file=FILE` for each slot. Enable authentication on Twilio recording media. Use a media API key with recording read and delete access. Install the GitHub App on the private repository with **Issues: Read and write**, and use separate worker and agent credential slots. The `installations` map uses lowercase `owner/repo` keys. [GitHub installation tokens](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app)
+4. Use the `support.artifact_repository` output as the image prefix. From the project root, build and push the consumer image with `docker buildx build --platform linux/amd64 -f Dockerfile.support --secret id=github_packages_token,env=NODE_AUTH_TOKEN -t IMAGE_URI --push .`. Docker mounts the registry token during dependency installation. Configure Docker for the Artifact Registry hostname with `gcloud auth configure-docker REGION-docker.pkg.dev` before pushing. Apply again with `terraform -chdir=infra/support apply -var="image=IMAGE_URI"`, using the pushed digest reference when available. The second apply creates Cloud Run services and the storage finalization trigger. For a new project, rerun the apply if Eventarc is still provisioning its service identity.
+5. Set the phone number's incoming Voice webhook to the `support.twilio_voice_webhook` output using POST. Staff the support mailbox and arrange operator consent before enabling production calls. After rotating secret versions, roll out a new Cloud Run revision so running instances pick up the change.
+
+| Secret slot | Value |
+| --- | --- |
+| `twilio-auth-token` | The Twilio account authentication token used by request signature validation, with no trailing newline. |
+| `forwarding` | JSON object mapping forwarding references to E.164 numbers. |
+| `twilio-media` | JSON object with `keySid` and `keySecret`. |
+| `openai-api-key` | The OpenAI project API key, with no trailing newline. |
+| `github-worker`, `github-agent` | JSON object with `appId`, `privateKey` (PEM text), and `installations`. Each installation token is restricted to one repository with Issues write access. |
+
+The deployment enables daily Firestore backups with four weeks of backup retention and point-in-time recovery. The transcript bucket has object versioning and seven-day soft delete. To recover transcripts, restore the required object generations. To recover Firestore, restore to a new database and test replay with the worker before switching traffic. Keep any additional backup or replication limited to Firestore and transcripts. [Firestore backups](https://docs.cloud.google.com/firestore/native/docs/backups)
+
+## Deploy from GitHub Actions
+
+The [reusable deployment workflow](.github/workflows/deploy-support.yml) checks out the calling application's repository, runs Terraform, pushes the image to Artifact Registry, and deploys its digest to Cloud Run. Copy the workflow files from the installed package into your application.
+
+```sh
+mkdir -p .github/workflows
+cp node_modules/simplesupport/.github/workflows/deploy-support.yml .github/workflows/deploy-support.yml
+cp node_modules/simplesupport/example/deploy-support.yml .github/workflows/deploy-phone-support.yml
+```
+
+In the package settings under **Manage Actions access**, grant the consuming repository **Read** access. The caller grants `packages: read` so the GitHub Actions token can install the package for Terraform and for the Docker build. Add these inputs under the caller's existing `with` block. [GitHub Packages permissions](https://docs.github.com/en/packages/learn-github-packages/about-permissions-for-github-packages#maintaining-access-to-packages-in-github-actions-workflows)
+
+```yaml
+terraform_directory: infra/support
+dockerfile: Dockerfile.support
+install_node_dependencies: true
+```
+
+To call the reusable workflow from another repository, point `uses` to the published workflow at a pinned ref. The Terraform root takes `project_id` and `image` and exports the module as `support`, as in the example. [GitHub reusable workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)
+
+1. Set up Google Workload Identity Federation for GitHub Actions and allow your repository's trusted deployment ref to impersonate the deploy service account. Grant that account the permissions to provision the support resources, push to Artifact Registry, and read and write the Terraform state bucket. Keep the deploy identity separate from the Cloud Run service accounts. [Google Cloud deployment pipeline authentication](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines)
+2. Create a GCS state bucket before running the workflow. Add a `terraform { backend "gcs" {} }` block to the application's Terraform root. The workflow passes the bucket and prefix during initialization. If you already applied locally, migrate that state with `terraform init -migrate-state` and the same bucket and prefix before using CI. [Terraform GCS backend](https://developer.hashicorp.com/terraform/language/backend/gcs)
+3. Set the repository variables from the caller example. Use a unique state prefix for each deployment. Set the remaining Terraform inputs, such as the Twilio account SID and agent IAM principals, in the application's Terraform variable files. Keep runtime credentials in Secret Manager.
+4. Run **Deploy phone support** with `bootstrap_only` enabled. Add the Secret Manager versions listed in the bootstrap output. Run it again with `bootstrap_only` disabled to publish the image and apply the Cloud Run deployment. Use that same deploy mode for future releases.
+
+## Replay and verification
+
+An operator with worker invoke permission can POST `{ "recordingId": "RE…" }` to `/support/internal/replay` using a Google-signed ID token for the worker. Replay resumes audio copy, Twilio cleanup, transcription and ticket creation from the recorded checkpoints. Its response indicates if Twilio cleanup is still pending. Use the Cloud Run logs and Firestore recording document to locate errors. If GitHub accepted an issue but the write response was lost, replay searches for its stable marker, including in closed issues. If no issue is found, inspect the target repository before sending `"confirmNoIssue": true` in the replay request. That override is available five minutes after the last creation attempt and the worker searches again before writing.
+
+Run `npm test` and validate the Terraform module before deploying. Test real calls for acceptance, refusal, silence, both product routes, operator no-answer, carrier voicemail, and a failed consent write. Replay the same recording callback and test a ticket API timeout after issue creation. Verify that declined calls leave no media, both audio channels can be transcribed, and the audio expiry and Twilio cleanup work. Confirm that consent records and transcripts survive audio deletion and that each deployment can only access its own project data. Review failed processing and escalation queues during normal support operations.
+
+The proposal's $6–$7/month estimate assumed a U.S. number, 30 five-minute calls, and dual-channel OpenAI Mini transcription. Use the configured transcription and summary models, current regional pricing, backup storage, and call volume when budgeting the implemented deployment.
+
+## References
+
+- [Twilio keypad input](https://www.twilio.com/docs/voice/twiml/gather)
+- [Twilio forwarding and recording callbacks](https://www.twilio.com/docs/voice/twiml/dial)
+- [Twilio recording and deletion](https://www.twilio.com/docs/voice/api/recording)
+- [Cloud Storage lifecycle rules](https://docs.cloud.google.com/storage/docs/lifecycle)
+- [Cloud Run storage triggers](https://docs.cloud.google.com/run/docs/triggering/storage-triggers)
+- [OpenAI API pricing](https://developers.openai.com/api/docs/pricing)
+- [GitHub Issues API](https://docs.github.com/en/rest/issues/issues)
+- [Terraform Eventarc triggers](https://docs.cloud.google.com/eventarc/docs/creating-triggers-terraform)

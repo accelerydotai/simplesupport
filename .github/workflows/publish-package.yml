@@ -1,0 +1,46 @@
+name: Publish SimpleSupport to GitHub Packages
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+          registry-url: https://npm.pkg.github.com
+
+      - run: npm ci
+      - run: npm test
+
+      - name: Scope the release package to the organization
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Use tag v$version for the version in package.json." >&2
+            exit 1
+          fi
+          owner=$(node -p 'process.env.GITHUB_REPOSITORY_OWNER.toLowerCase()')
+          npm pkg set "name=@$owner/simplesupport" \
+            "repository.type=git" "repository.url=git+https://github.com/$GITHUB_REPOSITORY.git"
+
+      - name: Publish to GitHub Packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npm publish

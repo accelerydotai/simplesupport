@@ -1,0 +1,10 @@
+node_modules
+.git
+.terraform
+**/.terraform
+**/*.tfstate*
+**/*.tfplan
+**/.env*
+*.tgz
+
+gha-creds-*.json
