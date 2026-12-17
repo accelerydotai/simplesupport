@@ -44,7 +44,7 @@ For a custom ticket adapter, set `ticket: { type: 'custom', destination, label }
 
 ## Release to GitHub Packages
 
-The [publish workflow](.github/workflows/publish-package.yml) publishes the private npm package `@accelerydotai/simplesupport` from `accelerydotai/simplesupport`. Push a tag matching the version in `package.json`, such as `v0.1.0`. The workflow can also be run manually for an existing release tag. The workflow tests the source, links the package to the source repository, and publishes with its GitHub Actions token. [GitHub Packages npm registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry)
+The [publish workflow](.github/workflows/publish-package.yml) publishes the private npm package `@accelerydotai/simplesupport` from `accelerydotai/simplesupport`. Push a tag matching the version in `package.json`, such as `v0.1.0`. For an existing tag, run the workflow manually or push a branch named `publish/<tag>`. The workflow tests the source, links the package to the source repository, and publishes with its GitHub Actions token. [GitHub Packages npm registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry)
 
 ## Install in a new project
 
