@@ -6,7 +6,7 @@ The npm package `@accelerydotai/simplesupport` includes the Node.js runtime, a T
 
 ## Install
 
-Use Node.js 22 or newer. Install the pinned version from the public npm registry.
+Use Node.js 22 or newer. The npmjs.com release is awaiting approval. The [GitHub Releases install](#github-releases) is available now.
 
 ```sh
 npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@0.1.1

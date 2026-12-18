@@ -50,11 +50,11 @@ Follow the [npm release policy](https://github.com/accelerydotai/simplesupport/b
 
 ### Publish the same archive to npmjs.com
 
-Use the npm tarball from the matching GitHub Release. An npm maintainer with publishing access to `@accelerydotai` can publish the archive with `npm publish TAR_FILENAME --registry=https://registry.npmjs.org --access public --tag latest` for a stable release from `main`. Use `--tag next` for a prerelease. Confirm npm's two-factor prompt and check the published version on the public registry. [Scoped public npm packages](https://docs.npmjs.com/creating-and-publishing-scoped-public-packages/)
+Use the npm tarball from the matching GitHub Release. An npm maintainer with publishing access to `@accelerydotai` can publish the archive with `npm publish TAR_FILENAME --registry=https://registry.npmjs.org --access public --tag latest` for a stable release from `main`. Use `--tag next` for a prerelease. Confirm npm's two-factor prompt and check the published version on the public registry. You can also use `npm stage publish` with the same tarball and flags on npm 11.15.0 or newer. Approve the staged version with 2FA on npmjs.com. [Scoped public npm packages](https://docs.npmjs.com/creating-and-publishing-scoped-public-packages/) · [Staged publishing](https://docs.npmjs.com/staged-publishing/)
 
 ## Install in a new project
 
-Use Node.js 22 or newer. Install the pinned version from the public npm registry. Include Zod if you use the sample custom action.
+Use Node.js 22 or newer. The npmjs.com release is awaiting approval. The [GitHub Releases install](#install-from-github-releases) is available now. Include Zod if you use the sample custom action.
 
 ```sh
 npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@0.1.1 zod@4
