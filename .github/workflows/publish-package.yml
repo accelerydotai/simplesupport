@@ -6,6 +6,7 @@ on:
       - 'v*'
     branches:
       - 'publish/v*'
+      - 'download/v*'
   workflow_dispatch:
     inputs:
       release_tag:
@@ -14,7 +15,7 @@ on:
         required: true
 
 permissions:
-  contents: read
+  contents: write
   packages: write
 
 jobs:
@@ -30,6 +31,7 @@ jobs:
           RELEASE_REF: ${{ inputs.release_tag || github.ref_name }}
         run: |
           tag=${RELEASE_REF#publish/}
+          tag=${tag#download/}
           git check-ref-format "refs/tags/$tag"
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
 
@@ -75,8 +77,50 @@ jobs:
           npm pkg set "name=@$owner/simplesupport" \
             "repository.type=git" "repository.url=git+https://github.com/$GITHUB_REPOSITORY.git"
 
-      - name: Publish to GitHub Packages
+      - name: Get the release tarball
+        id: tarball
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ github.token }}
+          DOWNLOAD_ONLY: ${{ startsWith(github.ref, 'refs/heads/download/') }}
+        run: |
+          spec=.
+          if [[ "$DOWNLOAD_ONLY" == true ]]; then
+            spec=$(node -p 'const {name, version} = require("./package.json"); name + "@" + version')
+          fi
+          filename=$(npm pack "$spec" --json --pack-destination "$RUNNER_TEMP" | jq -er '.[0].filename')
+          printf 'path=%s/%s\n' "$RUNNER_TEMP" "$filename" >> "$GITHUB_OUTPUT"
+
+      - name: Publish to GitHub Packages
+        if: ${{ !startsWith(github.ref, 'refs/heads/download/') }}
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
           DIST_TAG: ${{ steps.version.outputs.dist_tag }}
-        run: npm publish --tag "$DIST_TAG"
+          TARBALL: ${{ steps.tarball.outputs.path }}
+        run: npm publish "$TARBALL" --tag "$DIST_TAG"
+
+      - name: Attach the public npm download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          DIST_TAG: ${{ steps.version.outputs.dist_tag }}
+          TARBALL: ${{ steps.tarball.outputs.path }}
+        run: |
+          filename=$(basename "$TARBALL")
+          if release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets); then
+            if jq -e --arg filename "$filename" '.assets | any(.name == $filename)' <<< "$release" >/dev/null; then
+              download_dir=$(mktemp -d)
+              gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$filename" --dir "$download_dir"
+              cmp "$TARBALL" "$download_dir/$filename"
+            else
+              gh release upload "$RELEASE_TAG" "$TARBALL" --repo "$GITHUB_REPOSITORY"
+            fi
+          else
+            prerelease=()
+            if [[ "$DIST_TAG" == next ]]; then
+              prerelease+=(--prerelease)
+            fi
+            printf 'Install the public npm tarball with Node.js 22 or newer.\n\n```sh\nnpm install --save-exact simplesupport@https://github.com/%s/releases/download/%s/%s\n```\n\n[Installation and deployment guide](https://github.com/%s/blob/main/phone-support-implementation.md#install-in-a-new-project).\n' \
+              "$GITHUB_REPOSITORY" "$RELEASE_TAG" "$filename" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/release-notes.md"
+            gh release create "$RELEASE_TAG" "$TARBALL" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "SimpleSupport $RELEASE_TAG" --notes-file "$RUNNER_TEMP/release-notes.md" "${prerelease[@]}"
+          fi
