@@ -54,7 +54,7 @@ Use the npm tarball from the matching GitHub Release. An npm maintainer with pub
 
 ## Install in a new project
 
-Use Node.js 22 or newer. The npmjs.com release is awaiting approval. The [GitHub Releases install](#install-from-github-releases) is available now. Include Zod if you use the sample custom action.
+Use Node.js 22 or newer. Install the pinned version from the public npm registry. Include Zod if you use the sample custom action.
 
 ```sh
 npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@0.1.1 zod@4
