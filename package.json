@@ -1,6 +1,6 @@
 {
   "name": "simplesupport",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Embeddable phone support for Twilio, Google Cloud and GitHub",
   "type": "module",
   "engines": {

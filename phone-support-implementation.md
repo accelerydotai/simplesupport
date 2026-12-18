@@ -48,12 +48,26 @@ The [publish workflow](.github/workflows/publish-package.yml) publishes the priv
 
 Follow the [npm release policy](https://github.com/accelerydotai/simplesupport/blob/main/AGENTS.md#npm-releases) when choosing a version. Publish a preview with a prerelease version such as `0.2.0-rc.1` and the matching Git tag `v0.2.0-rc.1`. The workflow publishes it to `next`. Once the release is production-ready, merge the changes and the stable version into `main`, then tag that commit with the matching stable tag, such as `v0.2.0`. The workflow checks that the tagged commit is on `main` before publishing a stable version to `latest`. [npm distribution tags](https://docs.npmjs.com/adding-dist-tags-to-packages)
 
+### Publish the same archive to npmjs.com
+
+Use the npm tarball from the matching GitHub Release. An npm maintainer with publishing access to `@accelerydotai` can publish the archive with `npm publish TAR_FILENAME --registry=https://registry.npmjs.org --access public --tag latest` for a stable release from `main`. Use `--tag next` for a prerelease. Confirm npm's two-factor prompt and check the published version on the public registry. [Scoped public npm packages](https://docs.npmjs.com/creating-and-publishing-scoped-public-packages/)
+
 ## Install in a new project
 
-Use Node.js 22 or newer. Install the pinned version from GitHub Releases without registry credentials. Include Zod if you use the sample custom action.
+Use Node.js 22 or newer. Install the pinned version from the public npm registry. Include Zod if you use the sample custom action.
 
 ```sh
-npm install --save-exact simplesupport@https://github.com/accelerydotai/simplesupport/releases/download/v0.1.0/accelerydotai-simplesupport-0.1.0.tgz zod@4
+npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@0.1.1 zod@4
+```
+
+Use the default npm registry for the `@accelerydotai` scope. This alias preserves the `simplesupport` import and the `node_modules/simplesupport/terraform` module path.
+
+### Install from GitHub Releases
+
+The same version is available as a public tarball without registry credentials.
+
+```sh
+npm install --save-exact simplesupport@https://github.com/accelerydotai/simplesupport/releases/download/v0.1.1/accelerydotai-simplesupport-0.1.1.tgz zod@4
 ```
 
 ### Install from GitHub Packages
@@ -68,7 +82,7 @@ For an authenticated registry install, add these lines to `.npmrc` in the applic
 Set `NODE_AUTH_TOKEN` in your shell to a GitHub personal access token (classic) with `read:packages` and access to the package. Install the pinned version under the local `simplesupport` alias so application imports and the Terraform source path stay the same. Add Zod for the sample custom action. [GitHub Packages authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry#authenticating-to-github-packages)
 
 ```sh
-npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@0.1.0 zod@4
+npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@0.1.1 zod@4
 ```
 
 ### Configure the installed package

@@ -6,13 +6,21 @@ The npm package `@accelerydotai/simplesupport` includes the Node.js runtime, a T
 
 ## Install
 
-Use Node.js 22 or newer. The public tarball needs no registry credentials.
+Use Node.js 22 or newer. Install the pinned version from the public npm registry.
 
 ```sh
-npm install --save-exact simplesupport@https://github.com/accelerydotai/simplesupport/releases/download/v0.1.0/accelerydotai-simplesupport-0.1.0.tgz
+npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@0.1.1
 ```
 
-The local name lets the application import `simplesupport` and load Terraform from `node_modules/simplesupport/terraform`. Install `zod@4` if you use the sample custom action.
+For this install, use the default npm registry for the `@accelerydotai` scope. The alias keeps the local import `simplesupport` and the Terraform module at `node_modules/simplesupport/terraform`. Install `zod@4` if you use the sample custom action.
+
+### GitHub Releases
+
+The public tarball needs no registry credentials.
+
+```sh
+npm install --save-exact simplesupport@https://github.com/accelerydotai/simplesupport/releases/download/v0.1.1/accelerydotai-simplesupport-0.1.1.tgz
+```
 
 ### GitHub Packages
 
@@ -26,7 +34,7 @@ For an authenticated registry install, add these settings to the consuming appli
 Set `NODE_AUTH_TOKEN` to a GitHub classic personal access token with `read:packages` and access to the package. For GitHub Actions, grant the consuming repository read access in the package settings and use its GitHub Actions token with `packages: read`. [GitHub Packages authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry#authenticating-to-github-packages)
 
 ```sh
-npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@0.1.0
+npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@0.1.1
 ```
 
 ## Configure and deploy
