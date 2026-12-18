@@ -2,11 +2,21 @@
 
 SimpleSupport adds phone support to Node.js applications. It handles Twilio call routing and recording consent, transcribes completed calls, and files support summaries as issues in a configured private GitHub repository. It also provides an authenticated API for product-specific support actions.
 
-The npm package `@accelerydotai/simplesupport` is hosted on GitHub Packages and includes the Node.js runtime, a Terraform module for Google Cloud, and deployment examples.
+The npm package `@accelerydotai/simplesupport` includes the Node.js runtime, a Terraform module for Google Cloud, and deployment examples. Get the public tarball from [GitHub Releases](https://github.com/accelerydotai/simplesupport/releases).
 
 ## Install
 
-Use Node.js 22 or newer. Add these settings to the consuming application's `.npmrc`.
+Use Node.js 22 or newer. The public tarball needs no registry credentials.
+
+```sh
+npm install --save-exact simplesupport@https://github.com/accelerydotai/simplesupport/releases/download/v0.1.0/accelerydotai-simplesupport-0.1.0.tgz
+```
+
+The local name lets the application import `simplesupport` and load Terraform from `node_modules/simplesupport/terraform`. Install `zod@4` if you use the sample custom action.
+
+### GitHub Packages
+
+For an authenticated registry install, add these settings to the consuming application's `.npmrc`.
 
 ```ini
 @accelerydotai:registry=https://npm.pkg.github.com
@@ -18,8 +28,6 @@ Set `NODE_AUTH_TOKEN` to a GitHub classic personal access token with `read:packa
 ```sh
 npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@0.1.0
 ```
-
-The alias lets the application import `simplesupport` and load Terraform from `node_modules/simplesupport/terraform`. Install `zod@4` if you use the sample custom action.
 
 ## Configure and deploy
 

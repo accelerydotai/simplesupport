@@ -106,7 +106,13 @@ jobs:
           TARBALL: ${{ steps.tarball.outputs.path }}
         run: |
           filename=$(basename "$TARBALL")
-          if release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets); then
+          is_prerelease=false
+          prerelease=()
+          if [[ "$DIST_TAG" == next ]]; then
+            is_prerelease=true
+            prerelease+=(--prerelease)
+          fi
+          if release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets,isDraft); then
             if jq -e --arg filename "$filename" '.assets | any(.name == $filename)' <<< "$release" >/dev/null; then
               download_dir=$(mktemp -d)
               gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$filename" --dir "$download_dir"
@@ -114,11 +120,10 @@ jobs:
             else
               gh release upload "$RELEASE_TAG" "$TARBALL" --repo "$GITHUB_REPOSITORY"
             fi
-          else
-            prerelease=()
-            if [[ "$DIST_TAG" == next ]]; then
-              prerelease+=(--prerelease)
+            if jq -e '.isDraft' <<< "$release" >/dev/null; then
+              gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease="$is_prerelease"
             fi
+          else
             printf 'Install the public npm tarball with Node.js 22 or newer.\n\n```sh\nnpm install --save-exact simplesupport@https://github.com/%s/releases/download/%s/%s\n```\n\n[Installation and deployment guide](https://github.com/%s/blob/main/phone-support-implementation.md#install-in-a-new-project).\n' \
               "$GITHUB_REPOSITORY" "$RELEASE_TAG" "$filename" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/release-notes.md"
             gh release create "$RELEASE_TAG" "$TARBALL" --repo "$GITHUB_REPOSITORY" --verify-tag \

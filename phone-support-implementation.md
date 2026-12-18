@@ -44,13 +44,21 @@ For a custom ticket adapter, set `ticket: { type: 'custom', destination, label }
 
 ## Release to GitHub Packages
 
-The [publish workflow](.github/workflows/publish-package.yml) publishes the private npm package `@accelerydotai/simplesupport` from `accelerydotai/simplesupport`. Push a tag matching the version in `package.json`, such as `v0.1.0`. For an existing tag, run the workflow manually or push a branch named `publish/<tag>`. The workflow tests the source, links the package to the source repository, and publishes with its GitHub Actions token. [GitHub Packages npm registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry)
+The [publish workflow](.github/workflows/publish-package.yml) publishes the private npm package `@accelerydotai/simplesupport` from `accelerydotai/simplesupport`. Push a tag matching the version in `package.json`, such as `v0.1.0`. For an existing tag, run the workflow manually or push a branch named `publish/<tag>`. The workflow tests the source, publishes the package with its GitHub Actions token, and attaches the same npm tarball to the matching public GitHub Release. To attach a version already published to GitHub Packages, push a branch named `download/<tag>`. [GitHub Packages npm registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry)
 
 Follow the [npm release policy](https://github.com/accelerydotai/simplesupport/blob/main/AGENTS.md#npm-releases) when choosing a version. Publish a preview with a prerelease version such as `0.2.0-rc.1` and the matching Git tag `v0.2.0-rc.1`. The workflow publishes it to `next`. Once the release is production-ready, merge the changes and the stable version into `main`, then tag that commit with the matching stable tag, such as `v0.2.0`. The workflow checks that the tagged commit is on `main` before publishing a stable version to `latest`. [npm distribution tags](https://docs.npmjs.com/adding-dist-tags-to-packages)
 
 ## Install in a new project
 
-Use Node.js 22 or newer. In the application root, add these lines to `.npmrc`. Keep the token reference literal in the file.
+Use Node.js 22 or newer. Install the pinned version from GitHub Releases without registry credentials. Include Zod if you use the sample custom action.
+
+```sh
+npm install --save-exact simplesupport@https://github.com/accelerydotai/simplesupport/releases/download/v0.1.0/accelerydotai-simplesupport-0.1.0.tgz zod@4
+```
+
+### Install from GitHub Packages
+
+For an authenticated registry install, add these lines to `.npmrc` in the application root. Keep the token reference literal in the file.
 
 ```ini
 @accelerydotai:registry=https://npm.pkg.github.com
@@ -63,19 +71,21 @@ Set `NODE_AUTH_TOKEN` in your shell to a GitHub personal access token (classic) 
 npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@0.1.0 zod@4
 ```
 
-Copy the installed example config, Dockerfile, and Terraform root into the application.
+### Configure the installed package
+
+Copy the installed example config and Terraform root into the application. Use the current consumer Dockerfile for either install method.
 
 ```sh
 mkdir -p infra/support
 cp node_modules/simplesupport/example/support.config.mjs ./support.config.mjs
-cp node_modules/simplesupport/example/Dockerfile.consumer ./Dockerfile.support
+curl -fsSL https://raw.githubusercontent.com/accelerydotai/simplesupport/main/example/Dockerfile.consumer -o Dockerfile.support
 cp node_modules/simplesupport/example/deployment/main.tf ./infra/support/main.tf
 ```
 
 1. Edit `support.config.mjs` with the incoming Twilio number, support email, forwarding reference, business hours, private GitHub repository, and existing issue label. The forwarding phone number goes in Secret Manager.
 2. In `infra/support/main.tf`, change the module's `source` to `"../../node_modules/simplesupport/terraform"`. Keep the `support` output so deployment can read the resource names.
 3. Add `infra/support/terraform.tfvars` with the target `project_id` and `twilio_account_sid`. Set `agent_members`, `operator_members`, and `notification_channels` as needed.
-4. Commit the npm lockfile and the token-reference `.npmrc`. Keep `.npmrc` in the Docker build context and exclude `node_modules`, `.git`, local Terraform state, and credential files with `.dockerignore`. The support image runs the installed `simplesupport` executable using your `support.config.mjs`.
+4. Commit the npm lockfile. Exclude `node_modules`, `.git`, local Terraform state, and credential files with `.dockerignore`. For GitHub Packages installs, commit the token-reference `.npmrc` and keep it in the Docker build context. The support image runs the installed `simplesupport` executable using your `support.config.mjs`.
 
 For direct integration into a Node HTTP server, import `createSupportHandler` from `simplesupport` and mount it at the application root. The supplied Dockerfile is ready for the separate support services.
 
@@ -86,7 +96,7 @@ Use an existing billed Google Cloud project, a Twilio number, and an OpenAI proj
 1. Authenticate Terraform with Google Application Default Credentials for the target project. Run `terraform -chdir=infra/support init`.
 2. Run `terraform -chdir=infra/support apply` with `image` unset for the initial bootstrap. This provisions an Artifact Registry repository, named Firestore database, audio and transcript buckets, Cloud Tasks queue, service accounts, and Secret Manager slots. Use a shared state backend when multiple operators manage the deployment. Run `terraform -chdir=infra/support output support` to see the resource names.
 3. Add the secret versions from the `support.secret_ids` output. Use `gcloud secrets versions add SECRET_ID --project PROJECT_ID --data-file=FILE` for each slot. Enable authentication on Twilio recording media. Use a media API key with recording read and delete access. Install the GitHub App on the private repository with **Issues: Read and write**, and use separate worker and agent credential slots. The `installations` map uses lowercase `owner/repo` keys. [GitHub installation tokens](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app)
-4. Use the `support.artifact_repository` output as the image prefix. From the project root, build and push the consumer image with `docker buildx build --platform linux/amd64 -f Dockerfile.support --secret id=github_packages_token,env=NODE_AUTH_TOKEN -t IMAGE_URI --push .`. Docker mounts the registry token during dependency installation. Configure Docker for the Artifact Registry hostname with `gcloud auth configure-docker REGION-docker.pkg.dev` before pushing. Apply again with `terraform -chdir=infra/support apply -var="image=IMAGE_URI"`, using the pushed digest reference when available. The second apply creates Cloud Run services and the storage finalization trigger. For a new project, rerun the apply if Eventarc is still provisioning its service identity.
+4. Use the `support.artifact_repository` output as the image prefix. From the project root, build and push the consumer image with `docker buildx build --platform linux/amd64 -f Dockerfile.support -t IMAGE_URI --push .`. For a GitHub Packages install, also pass `--secret id=github_packages_token,env=NODE_AUTH_TOKEN`. Docker mounts the registry token during dependency installation. Configure Docker for the Artifact Registry hostname with `gcloud auth configure-docker REGION-docker.pkg.dev` before pushing. Apply again with `terraform -chdir=infra/support apply -var="image=IMAGE_URI"`, using the pushed digest reference when available. The second apply creates Cloud Run services and the storage finalization trigger. For a new project, rerun the apply if Eventarc is still provisioning its service identity.
 5. Set the phone number's incoming Voice webhook to the `support.twilio_voice_webhook` output using POST. Staff the support mailbox and arrange operator consent before enabling production calls. After rotating secret versions, roll out a new Cloud Run revision so running instances pick up the change.
 
 | Secret slot | Value |
@@ -109,7 +119,7 @@ cp node_modules/simplesupport/.github/workflows/deploy-support.yml .github/workf
 cp node_modules/simplesupport/example/deploy-support.yml .github/workflows/deploy-phone-support.yml
 ```
 
-In the package settings under **Manage Actions access**, grant the consuming repository **Read** access. The caller grants `packages: read` so the GitHub Actions token can install the package for Terraform and for the Docker build. Add these inputs under the caller's existing `with` block. [GitHub Packages permissions](https://docs.github.com/en/packages/learn-github-packages/about-permissions-for-github-packages#maintaining-access-to-packages-in-github-actions-workflows)
+For a GitHub Packages install, grant the consuming repository **Read** access under **Manage Actions access** in the package settings. The caller grants `packages: read` so the GitHub Actions token can install the package for Terraform and for the Docker build. Add these inputs under the caller's existing `with` block. [GitHub Packages permissions](https://docs.github.com/en/packages/learn-github-packages/about-permissions-for-github-packages#maintaining-access-to-packages-in-github-actions-workflows)
 
 ```yaml
 terraform_directory: infra/support

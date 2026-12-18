@@ -4,9 +4,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN --mount=type=bind,source=.npmrc,target=/app/.npmrc \
-    --mount=type=secret,id=github_packages_token,required=true \
-    NODE_AUTH_TOKEN="$(cat /run/secrets/github_packages_token)" npm ci --omit=dev
+RUN --mount=type=bind,target=/build-context \
+    --mount=type=secret,id=github_packages_token \
+    if [ -f /run/secrets/github_packages_token ]; then \
+        export NODE_AUTH_TOKEN="$(cat /run/secrets/github_packages_token)"; \
+    fi && NPM_CONFIG_USERCONFIG=/build-context/.npmrc npm ci --omit=dev
 COPY support.config.mjs ./
 USER node
 CMD ["./node_modules/.bin/simplesupport"]
