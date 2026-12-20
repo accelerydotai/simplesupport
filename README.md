@@ -55,7 +55,7 @@ For the preview, see [rotatable Twilio signing keys](phone-support-implementatio
 
 ## Releases
 
-SimpleSupport uses semantic versioning. Production releases are published to `latest` from `main`. Prereleases use versions such as `0.2.0-rc.1` and are published to `next`. [Release policy](https://github.com/accelerydotai/simplesupport/blob/main/AGENTS.md#npm-releases) · [Publishing guide](phone-support-implementation.md#release-to-github-packages)
+SimpleSupport uses semantic versioning. A version bump on `main` triggers publication to npmjs.com and GitHub Packages. Production releases use `latest`. Prereleases use versions such as `0.2.0-rc.1` and go to `next`. [Release policy](https://github.com/accelerydotai/simplesupport/blob/main/AGENTS.md#npm-releases) · [Publishing guide](phone-support-implementation.md#release-to-github-packages)
 
 ## License
 

@@ -1,10 +1,11 @@
-name: Publish SimpleSupport to GitHub Packages
+name: Publish SimpleSupport
 
 on:
   push:
     tags:
       - 'v*'
     branches:
+      - main
       - 'publish/v*'
       - 'download/v*'
   workflow_dispatch:
@@ -14,32 +15,31 @@ on:
         type: string
         required: true
 
-permissions:
-  contents: write
-  packages: write
+permissions: {}
+
+concurrency:
+  group: simplesupport-package-release
+  queue: max
 
 jobs:
   publish:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      dist_tag: ${{ steps.release.outputs.dist_tag }}
+      spec: ${{ steps.tarball.outputs.spec }}
+      filename: ${{ steps.tarball.outputs.filename }}
     defaults:
       run:
         shell: bash
     steps:
-      - name: Resolve the release tag
-        id: release
-        env:
-          RELEASE_REF: ${{ inputs.release_tag || github.ref_name }}
-        run: |
-          tag=${RELEASE_REF#publish/}
-          tag=${tag#download/}
-          git check-ref-format "refs/tags/$tag"
-          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
-
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: refs/tags/${{ steps.release.outputs.tag }}
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -47,14 +47,47 @@ jobs:
           package-manager-cache: false
           registry-url: https://npm.pkg.github.com
 
-      - name: Verify release and select npm dist-tag
-        id: version
+      - name: Resolve release commit and npm dist-tag
+        id: release
         env:
-          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_REF: ${{ inputs.release_tag || github.ref_name }}
+          PREVIOUS_COMMIT: ${{ github.event.before }}
         run: |
+          create_tag=false
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            version=$(node -p 'require("./package.json").version')
+            if git cat-file -e "$PREVIOUS_COMMIT:package.json" 2>/dev/null; then
+              previous=$(git show "$PREVIOUS_COMMIT:package.json" | jq -er .version)
+              if [[ "$previous" == "$version" ]]; then
+                echo "Package version is still $version."
+                exit 0
+              fi
+            fi
+            tag="v$version"
+            git check-ref-format "refs/tags/$tag"
+            if git show-ref --verify --quiet "refs/tags/$tag"; then
+              if ! git merge-base --is-ancestor "refs/tags/$tag" HEAD; then
+                echo "Existing tag $tag must be an ancestor of this commit on main." >&2
+                exit 1
+              fi
+              git checkout --detach "refs/tags/$tag"
+            else
+              create_tag=true
+            fi
+          else
+            tag=${RELEASE_REF#publish/}
+            tag=${tag#download/}
+            git check-ref-format "refs/tags/$tag"
+            git checkout --detach "refs/tags/$tag"
+          fi
+
           version=$(node -p 'require("./package.json").version')
-          if [[ "$RELEASE_TAG" != "v$version" ]]; then
+          if [[ "$tag" != "v$version" ]]; then
             echo "Use tag v$version for the version in package.json." >&2
+            exit 1
+          fi
+          if ! jq -e --arg version "$version" '.version == $version and .packages[""].version == $version' package-lock.json >/dev/null; then
+            echo 'Synchronize the versions in package.json and package-lock.json.' >&2
             exit 1
           fi
           if [[ "${version%%+*}" == *-* ]]; then
@@ -66,12 +99,15 @@ jobs:
             fi
             dist_tag=latest
           fi
-          printf 'dist_tag=%s\n' "$dist_tag" >> "$GITHUB_OUTPUT"
+          printf 'tag=%s\ndist_tag=%s\ncreate_tag=%s\n' "$tag" "$dist_tag" "$create_tag" >> "$GITHUB_OUTPUT"
 
-      - run: npm ci
-      - run: npm test
+      - if: steps.release.outputs.tag != ''
+        run: npm ci
+      - if: steps.release.outputs.tag != ''
+        run: npm test
 
       - name: Scope the release package to the organization
+        if: steps.release.outputs.tag != ''
         run: |
           owner=$(node -p 'process.env.GITHUB_REPOSITORY_OWNER.toLowerCase()')
           npm pkg set "name=@$owner/simplesupport" \
@@ -79,30 +115,45 @@ jobs:
 
       - name: Get the release tarball
         id: tarball
+        if: steps.release.outputs.tag != ''
         env:
           NODE_AUTH_TOKEN: ${{ github.token }}
           DOWNLOAD_ONLY: ${{ startsWith(github.ref, 'refs/heads/download/') }}
         run: |
-          spec=.
-          if [[ "$DOWNLOAD_ONLY" == true ]]; then
-            spec=$(node -p 'const {name, version} = require("./package.json"); name + "@" + version')
+          spec=$(node -p 'const {name, version} = require("./package.json"); name + "@" + version')
+          source=$spec
+          if ! npm view "$spec" dist.integrity --registry=https://npm.pkg.github.com --json > "$RUNNER_TEMP/github-package.json"; then
+            if [[ "$DOWNLOAD_ONLY" == true ]] || ! jq -e '.error.code == "E404"' "$RUNNER_TEMP/github-package.json" >/dev/null; then
+              exit 1
+            fi
+            source=.
           fi
-          filename=$(npm pack "$spec" --json --pack-destination "$RUNNER_TEMP" | jq -er '.[0].filename')
-          printf 'path=%s/%s\n' "$RUNNER_TEMP" "$filename" >> "$GITHUB_OUTPUT"
+          filename=$(npm pack "$source" --registry=https://npm.pkg.github.com --json --pack-destination "$RUNNER_TEMP" | jq -er '.[0].filename')
+          printf 'path=%s/%s\nfilename=%s\nspec=%s\nsource=%s\n' "$RUNNER_TEMP" "$filename" "$filename" "$spec" "$source" >> "$GITHUB_OUTPUT"
+
+      - name: Create the release tag for the version on main
+        if: steps.release.outputs.create_tag == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f "ref=refs/tags/$RELEASE_TAG" -f "sha=$(git rev-parse HEAD)" --silent
 
       - name: Publish to GitHub Packages
-        if: ${{ !startsWith(github.ref, 'refs/heads/download/') }}
+        if: steps.tarball.outputs.source == '.'
         env:
           NODE_AUTH_TOKEN: ${{ github.token }}
-          DIST_TAG: ${{ steps.version.outputs.dist_tag }}
+          DIST_TAG: ${{ steps.release.outputs.dist_tag }}
           TARBALL: ${{ steps.tarball.outputs.path }}
         run: npm publish "$TARBALL" --tag "$DIST_TAG"
 
       - name: Attach the public npm download
+        if: steps.release.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
-          DIST_TAG: ${{ steps.version.outputs.dist_tag }}
+          DIST_TAG: ${{ steps.release.outputs.dist_tag }}
           TARBALL: ${{ steps.tarball.outputs.path }}
         run: |
           filename=$(basename "$TARBALL")
@@ -112,7 +163,7 @@ jobs:
             is_prerelease=true
             prerelease+=(--prerelease)
           fi
-          if release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets,isDraft); then
+          if release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets,isDraft,isPrerelease); then
             if jq -e --arg filename "$filename" '.assets | any(.name == $filename)' <<< "$release" >/dev/null; then
               download_dir=$(mktemp -d)
               gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$filename" --dir "$download_dir"
@@ -120,7 +171,7 @@ jobs:
             else
               gh release upload "$RELEASE_TAG" "$TARBALL" --repo "$GITHUB_REPOSITORY"
             fi
-            if jq -e '.isDraft' <<< "$release" >/dev/null; then
+            if jq -e --argjson prerelease "$is_prerelease" '.isDraft or .isPrerelease != $prerelease' <<< "$release" >/dev/null; then
               gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease="$is_prerelease"
             fi
           else
@@ -129,3 +180,56 @@ jobs:
             gh release create "$RELEASE_TAG" "$TARBALL" --repo "$GITHUB_REPOSITORY" --verify-tag \
               --title "SimpleSupport $RELEASE_TAG" --notes-file "$RUNNER_TEMP/release-notes.md" "${prerelease[@]}"
           fi
+
+  publish-npm:
+    needs: publish
+    if: >-
+      github.repository == 'accelerydotai/simplesupport' &&
+      needs.publish.outputs.tag != '' &&
+      !startsWith(github.ref, 'refs/heads/download/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Download the exact release tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.publish.outputs.tag }}
+          TARBALL: ${{ needs.publish.outputs.filename }}
+        run: gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$TARBALL" --dir "$RUNNER_TEMP"
+
+      - name: Publish and verify on npmjs.com
+        env:
+          SPEC: ${{ needs.publish.outputs.spec }}
+          DIST_TAG: ${{ needs.publish.outputs.dist_tag }}
+          TARBALL: ${{ needs.publish.outputs.filename }}
+        run: |
+          registry=https://registry.npmjs.org
+          expected=$(node -e 'const fs = require("node:fs"); const { createHash } = require("node:crypto"); console.log("sha512-" + createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64"));' "$RUNNER_TEMP/$TARBALL")
+          metadata="$RUNNER_TEMP/npm-package.json"
+          if npm view "$SPEC" dist.integrity --json --prefer-online --registry "$registry" > "$metadata"; then
+            published=$(jq -er . "$metadata")
+          elif jq -e '.error.code == "E404"' "$metadata" >/dev/null; then
+            npm publish "$RUNNER_TEMP/$TARBALL" --registry "$registry" --access public --tag "$DIST_TAG"
+            published=$(npm view "$SPEC" dist.integrity --prefer-online --registry "$registry")
+            name=${SPEC%@*}
+            version=${SPEC##*@}
+            tags=$(npm view "$name" dist-tags --json --prefer-online --registry "$registry")
+            jq -e --arg tag "$DIST_TAG" --arg version "$version" '.[$tag] == $version' <<< "$tags" >/dev/null
+          else
+            exit 1
+          fi
+          if [[ "$published" != "$expected" ]]; then
+            echo "The public npm archive for $SPEC differs from the GitHub Release." >&2
+            exit 1
+          fi
+          npm install --prefix "$RUNNER_TEMP/npm-install" --ignore-scripts --no-audit \
+            --registry "$registry" "simplesupport@npm:$SPEC"
+          test -x "$RUNNER_TEMP/npm-install/node_modules/.bin/simplesupport"
