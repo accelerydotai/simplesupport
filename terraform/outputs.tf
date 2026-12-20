@@ -25,3 +25,13 @@ output "firestore_database" {
 output "buckets" {
   value = { for kind, bucket in google_storage_bucket.support : kind => bucket.name }
 }
+
+output "twilio_voice_prefix" {
+  value       = "${local.public_url}/support/voice/"
+  description = "Use as the narrow URL prefix for Twilio webhook signing Rules."
+}
+
+output "github_authorization_database" {
+  value       = try(google_firestore_database.github_authorization[0].name, null)
+  description = "Firestore database in this project for GitHub App user authorization."
+}

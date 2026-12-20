@@ -1,6 +1,6 @@
 {
   "name": "simplesupport",
-  "version": "0.1.1",
+  "version": "1.0.0-rc.1",
   "description": "Embeddable phone support for Twilio, Google Cloud and GitHub",
   "type": "module",
   "engines": {
@@ -10,7 +10,8 @@
     ".": "./src/index.js"
   },
   "bin": {
-    "simplesupport": "./src/server.js"
+    "simplesupport": "./src/server.js",
+    "simplesupport-github": "./src/connect-github.js"
   },
   "scripts": {
     "test": "node --test"

@@ -7,16 +7,22 @@ locals {
   public_url = trimsuffix(coalesce(
     var.public_url, "https://${var.name}-intake-${data.google_project.support.number}.${var.region}.run.app"
   ), "/")
+  use_github_user_authorization = var.enable_github && var.github_user_authorization
+  use_product_github_app        = var.enable_github && !var.github_user_authorization
   credential_slots = merge(
     {
-      twilio-auth-token = { role = "intake", env = "SUPPORT_TWILIO_AUTH_TOKEN" }
-      forwarding        = { role = "intake", env = "SUPPORT_FORWARDING" }
-      twilio-media      = { role = "worker", env = "SUPPORT_TWILIO_MEDIA" }
-      openai-api-key    = { role = "worker", env = "SUPPORT_OPENAI_API_KEY" }
+      twilio-webhook-keys = { role = "intake", env = "SUPPORT_TWILIO_WEBHOOK_KEYS" }
+      forwarding          = { role = "intake", env = "SUPPORT_FORWARDING" }
+      twilio-media        = { role = "worker", env = "SUPPORT_TWILIO_MEDIA" }
+      openai-api-key      = { role = "worker", env = "SUPPORT_OPENAI_API_KEY" }
     },
-    var.enable_github ? { github-worker = { role = "worker", env = "SUPPORT_GITHUB_APP" } } : {},
-    var.enable_github && var.enable_agent ? { github-agent = { role = "agent", env = "SUPPORT_GITHUB_APP" } } : {},
+    local.use_product_github_app ? { github-worker = { role = "worker", env = "SUPPORT_GITHUB_APP" } } : {},
+    local.use_product_github_app && var.enable_agent ? { github-agent = { role = "agent", env = "SUPPORT_GITHUB_APP" } } : {},
   )
+  github_env = local.use_github_user_authorization ? {
+    SUPPORT_PROJECT              = var.project_id
+    SUPPORT_GITHUB_AUTH_DATABASE = google_firestore_database.github_authorization[0].name
+  } : {}
   runtime_env = {
     intake = {
       SUPPORT_PROJECT        = var.project_id
@@ -98,6 +104,30 @@ resource "google_project_iam_member" "firestore" {
   condition {
     title      = "${var.name}-database"
     expression = "resource.name == 'projects/${var.project_id}/databases/${google_firestore_database.support.name}'"
+  }
+}
+
+resource "google_firestore_database" "github_authorization" {
+  count                   = local.use_github_user_authorization ? 1 : 0
+  project                 = var.project_id
+  name                    = "${var.name}-github-auth"
+  location_id             = var.region
+  type                    = "FIRESTORE_NATIVE"
+  concurrency_mode        = "PESSIMISTIC"
+  delete_protection_state = "DELETE_PROTECTION_ENABLED"
+
+  depends_on = [google_project_service.support]
+}
+
+resource "google_project_iam_member" "github_authorization" {
+  for_each = local.use_github_user_authorization ? setsubtract(local.services, toset(["intake"])) : toset([])
+  project  = var.project_id
+  role     = "roles/datastore.user"
+  member   = "serviceAccount:${google_service_account.support[each.key].email}"
+
+  condition {
+    title      = "${var.name}-github-auth-database"
+    expression = "resource.name == 'projects/${var.project_id}/databases/${google_firestore_database.github_authorization[0].name}'"
   }
 }
 
@@ -231,7 +261,7 @@ resource "google_cloud_run_v2_service" "support" {
         value = each.key
       }
       dynamic "env" {
-        for_each = local.runtime_env[each.key]
+        for_each = merge(local.runtime_env[each.key], each.key == "intake" ? {} : local.github_env)
         content {
           name  = env.key
           value = env.value
@@ -244,7 +274,7 @@ resource "google_cloud_run_v2_service" "support" {
           value_source {
             secret_key_ref {
               secret  = google_secret_manager_secret.support[env.key].secret_id
-              version = "latest"
+              version = env.key == "twilio-webhook-keys" ? var.twilio_webhook_keys_version : "latest"
             }
           }
         }
@@ -255,7 +285,7 @@ resource "google_cloud_run_v2_service" "support" {
   depends_on = [
     google_secret_manager_secret_iam_member.runtime, google_cloud_tasks_queue_iam_member.intake,
     google_service_account_iam_member.task_token, google_storage_bucket_iam_member.worker,
-    google_project_iam_member.firestore,
+    google_project_iam_member.firestore, google_project_iam_member.github_authorization,
   ]
 }
 

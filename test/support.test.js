@@ -7,6 +7,7 @@ import twilio from 'twilio';
 import { z } from 'zod';
 import { createSupportHandler, defineSupportAction } from '../src/index.js';
 import { createGitHub } from '../src/github.js';
+import { createAuthorizedGitHub } from '../src/github-authorization.js';
 
 const call = `CA${'1'.repeat(32)}`;
 const child = `CA${'2'.repeat(32)}`;
@@ -14,14 +15,16 @@ const account = `AC${'3'.repeat(32)}`;
 const recording = `RE${'4'.repeat(32)}`;
 const phone = '+15550100100';
 const origin = 'https://support.example.com';
-const token = 'twilio-test-token';
+const signingKeyId = `webhooks_sharedkey_${'a'.repeat(26)}`;
+const signingSecret = 'twilio-test-secret';
 const products = ['first', 'second'].map((id) => ({
   id, name: id, supportEmail: `help@${id}.example`, forwardingRef: id,
   ticket: { type: 'github', repository: 'owner/support', label: id },
 }));
 const config = { products, numbers: { [phone]: ['first', 'second'] } };
 const env = {
-  SUPPORT_PUBLIC_URL: origin, SUPPORT_TWILIO_ACCOUNT: account, SUPPORT_TWILIO_AUTH_TOKEN: token,
+  SUPPORT_PUBLIC_URL: origin, SUPPORT_TWILIO_ACCOUNT: account,
+  SUPPORT_TWILIO_WEBHOOK_KEYS: JSON.stringify({ [signingKeyId]: { secret: signingSecret } }),
   SUPPORT_FORWARDING: JSON.stringify({ first: '+15550100101', second: '+15550100102' }),
   SUPPORT_PROJECT: 'support-test', SUPPORT_AUDIO_BUCKET: 'raw', SUPPORT_TRANSCRIPTS_BUCKET: 'transcripts',
   SUPPORT_INTERNAL_TOKEN: 'internal-test-token',
@@ -35,13 +38,17 @@ async function serve(t, handler) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-function signed(base, path, fields = {}, valid = true) {
+function signed(base, path, fields = {}, {
+  key = signingKeyId, secret = signingSecret, algorithm = 'HMAC_SHA256',
+  settings = `key=${key},algorithm=${algorithm}`, valid = true,
+} = {}) {
   const body = { CallSid: call, AccountSid: account, To: phone, ...fields };
   return fetch(`${base}${path}`, {
     method: 'POST',
     headers: {
       'content-type': 'application/x-www-form-urlencoded',
-      'x-twilio-signature': valid ? twilio.getExpectedTwilioSignature(token, `${origin}${path}`, body) : 'incorrect',
+      'x-twilio-signature': valid ? twilio.getExpectedTwilioSignature(secret, `${origin}${path}`, body, algorithm) : 'incorrect',
+      ...(settings === null ? {} : { 'x-twilio-webhooks-signature-settings': settings }),
     },
     body: new URLSearchParams(body),
   });
@@ -70,7 +77,7 @@ test('only a signed current prompt with a durable yes returns recording instruct
   const base = await serve(t, createSupportHandler(config, {
     role: 'intake', env, state, enqueue: async (id) => queued.push(id),
   }));
-  assert.equal((await signed(base, '/support/voice/inbound', {}, false)).status, 403);
+  assert.equal((await signed(base, '/support/voice/inbound', {}, { valid: false })).status, 403);
   const menu = await (await signed(base, '/support/voice/inbound')).text();
   const selected = await (await signed(base, callback(menu, 'product'), { Digits: '2' })).text();
   assert.match(selected, /help at second dot example/);
@@ -246,4 +253,111 @@ test('GitHub issues write tokens and mutations remain scoped to the configured p
   await assert.rejects(issues.comment({ number: 13, body: 'Follow up' }), { status: 404 });
   assert.equal((await issues.update({ number: 12, state: 'closed', body: 'Resolved.' })).state, 'closed');
   assert.equal(calls.filter(([method]) => method === 'POST').length, 2);
+});
+
+test('shared Twilio keys authenticate inbound and recording webhooks with an overlapping rotation', async (t) => {
+  const nextId = `webhooks_sharedkey_${'b'.repeat(26)}`;
+  const next = { key: nextId, secret: 'next-secret', algorithm: 'HMAC_SHA1' };
+  const settings = { ...env, SUPPORT_TWILIO_WEBHOOK_KEYS: JSON.stringify({
+    ...JSON.parse(env.SUPPORT_TWILIO_WEBHOOK_KEYS),
+    [nextId]: { secret: next.secret, algorithm: next.algorithm },
+  }) };
+  let current;
+  const recorded = [];
+  const state = {
+    async changeCall(_id, change) {
+      const { update, result } = change(current);
+      if (update) current = { ...current, ...update };
+      return result;
+    },
+    async attachRecording(parent, id) {
+      return parent === call && id === recording;
+    },
+  };
+  const base = await serve(t, createSupportHandler(config, {
+    role: 'intake', env: settings, state, enqueue: async (id) => recorded.push(id),
+  }));
+  const inbound = '/support/voice/inbound';
+  const recordingPath = '/support/voice/recording';
+  const event = { RecordingSid: recording, RecordingStatus: 'completed' };
+  assert.equal((await signed(base, inbound)).status, 200);
+  assert.equal((await signed(base, recordingPath, event, next)).status, 204);
+  assert.equal((await signed(base, inbound, {}, { algorithm: 'HMAC_SHA1' })).status, 403);
+  assert.equal((await signed(base, inbound, {}, { key: 'unknown' })).status, 403);
+  assert.equal((await signed(base, inbound, {}, { settings: '' })).status, 403);
+  assert.equal((await signed(base, inbound, {}, { settings: null })).status, 403);
+  assert.equal((await signed(base, recordingPath, event, { ...next, settings: null })).status, 403);
+  assert.deepEqual(recorded, [recording]);
+  assert.throws(() => createSupportHandler(config, {
+    role: 'intake', env: { ...env, SUPPORT_TWILIO_WEBHOOK_KEYS: '{}' }, state, enqueue: async () => {},
+  }), /at least one Twilio SharedKey/);
+});
+
+test('public App authorization uses one refresh across workers and stays scoped to the authorized repository', async () => {
+  const authorization = {
+    clientId: 'test-client', token: 'ghu_original', expiresAt: Date.now() - 1,
+    refreshToken: 'ghr_original', refreshExpiresAt: Date.now() + 3600_000,
+    repositories: { 'owner/support': 42 },
+  };
+  let stored = authorization;
+  let pending = Promise.resolve();
+  let repositoryId = 42;
+  let refreshes = 0;
+  let replaceDuringRefresh = false;
+  const read = async () => ({ data: () => structuredClone(stored) });
+  const ref = { get: read };
+  const db = {
+    collection: () => ({ doc: () => ref }),
+    runTransaction(operation) {
+      const result = pending.then(() => operation({
+        get: read, set: (_ref, value) => { stored = structuredClone(value); },
+      }));
+      pending = result.catch(() => {});
+      return result;
+    },
+  };
+  const fetcher = async (url, init) => {
+    if (url === 'https://github.com/login/oauth/access_token') {
+      refreshes++;
+      assert.deepEqual(Object.fromEntries(init.body), {
+        client_id: 'test-client', grant_type: 'refresh_token', refresh_token: 'ghr_original',
+      });
+      if (replaceDuringRefresh) {
+        stored = { ...authorization, token: 'ghu_reauthorized', expiresAt: Date.now() + 3600_000 };
+      }
+      return Response.json({
+        access_token: 'ghu_rotated', refresh_token: 'ghr_rotated', expires_in: 28_800,
+        refresh_token_expires_in: 15_897_600,
+      });
+    }
+    assert.equal(init.headers.authorization, replaceDuringRefresh ? 'Bearer ghu_reauthorized' : 'Bearer ghu_rotated');
+    switch (url) {
+      case 'https://api.github.com/repos/owner/support':
+        return Response.json({ id: repositoryId, full_name: 'owner/support', private: true });
+      case 'https://api.github.com/repos/owner/support/labels/first':
+        return Response.json({ name: 'first' });
+      case 'https://api.github.com/repos/owner/support/issues':
+        assert.equal(init.method, 'POST');
+        assert.deepEqual(JSON.parse(init.body), { title: 'New request', body: 'Details', labels: ['first'] });
+        return Response.json({ number: 13, labels: [{ name: 'first' }] });
+      default:
+        assert.fail(`Unexpected GitHub URL ${url}`);
+    }
+  };
+  const worker = createAuthorizedGitHub({}, { db, fetcher });
+  const agent = createAuthorizedGitHub({}, { db, fetcher });
+  const [, issues] = await Promise.all([worker.forProduct(products[0]), agent.forProduct(products[0])]);
+  assert.equal((await issues.create({ title: 'New request', body: 'Details' })).number, 13);
+  assert.equal(refreshes, 1);
+  assert.equal(stored.refreshToken, 'ghr_rotated');
+  assert.equal(stored.lease, null);
+  await assert.rejects(worker.forProduct({ ticket: { repository: 'owner/other' } }), { status: 403 });
+  repositoryId = 99;
+  await assert.rejects(worker.forProduct(products[0]), /must be private and match/);
+  repositoryId = 42;
+
+  stored = authorization;
+  replaceDuringRefresh = true;
+  await worker.forProduct(products[0]);
+  assert.equal(stored.token, 'ghu_reauthorized');
 });

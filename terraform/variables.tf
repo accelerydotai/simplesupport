@@ -72,7 +72,7 @@ variable "enable_agent" {
 
 variable "enable_github" {
   type        = bool
-  description = "Provision GitHub App credential slots. Disable only when all products use a custom ticket adapter."
+  description = "Enable the GitHub adapter and provision its credential slots. Disable when all products use a custom ticket adapter."
   default     = true
 }
 
@@ -80,4 +80,16 @@ variable "notification_channels" {
   type        = list(string)
   description = "Cloud Monitoring notification channel resource names for failure alerts."
   default     = []
+}
+
+variable "github_user_authorization" {
+  type        = bool
+  description = "Use GitHub App Device Flow authorization stored in this project instead of product-owned App keys."
+  default     = false
+}
+
+variable "twilio_webhook_keys_version" {
+  type        = string
+  description = "Version of the shared signing keys secret to mount. Set a new version number to roll out rotated keys."
+  default     = "latest"
 }

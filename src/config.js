@@ -5,7 +5,7 @@ export const callSid = /^CA[0-9a-f]{32}$/i;
 const phone = /^\+[1-9]\d{7,14}$/;
 const productId = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const actionId = /^[a-z][a-z0-9_-]{0,63}$/;
-const repository = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+export const githubRepository = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const product = z.object({
   id: z.string().regex(productId),
   name: z.string().min(1).max(100),
@@ -13,7 +13,7 @@ const product = z.object({
   supportEmail: z.email(),
   forwardingRef: z.string().min(1),
   ticket: z.discriminatedUnion('type', [
-    z.object({ type: z.literal('github'), repository: z.string().regex(repository), label: z.string().min(1).max(50) }),
+    z.object({ type: z.literal('github'), repository: z.string().regex(githubRepository), label: z.string().min(1).max(50) }),
     z.object({ type: z.literal('custom'), destination: z.string().min(1), label: z.string().min(1) }),
   ]),
   actions: z.array(z.string().regex(actionId)).default([]),

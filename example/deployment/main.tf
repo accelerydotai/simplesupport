@@ -21,15 +21,26 @@ variable "notification_channels" {
   default = []
 }
 
+variable "twilio_webhook_keys_version" {
+  type    = string
+  default = "latest"
+}
+variable "github_user_authorization" {
+  type    = bool
+  default = false
+}
+
 module "support" {
   source = "../../terraform"
 
-  project_id            = var.project_id
-  twilio_account_sid    = var.twilio_account_sid
-  image                 = var.image
-  agent_members         = var.agent_members
-  operator_members      = var.operator_members
-  notification_channels = var.notification_channels
+  project_id                  = var.project_id
+  twilio_account_sid          = var.twilio_account_sid
+  image                       = var.image
+  agent_members               = var.agent_members
+  operator_members            = var.operator_members
+  notification_channels       = var.notification_channels
+  github_user_authorization   = var.github_user_authorization
+  twilio_webhook_keys_version = var.twilio_webhook_keys_version
 }
 
 output "support" {

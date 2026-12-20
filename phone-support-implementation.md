@@ -10,7 +10,7 @@ In `support.config.mjs`, keep a versioned product registry with a stable product
 
 ## Call flow and consent
 
-1. Twilio sends the inbound call webhook to Cloud Run. Validate the Twilio signature. Select the product before playing the consent prompt.
+1. Twilio sends the inbound call webhook to Cloud Run. Validate the Twilio signature with the configured webhook signing credential. Select the product before playing the consent prompt.
 2. Play “To speak with support, press 1 to agree to have this call recorded and transcribed for your support case. To decline, press 2. You can also email us at [product support address].”
 3. Accept only an explicit 1 for the current call and prompt. Write the consent event durably before returning the dial instructions. If the write fails, play the email fallback and end the call. For 2, replay the address and hang up. Repeat the prompt once on invalid input or silence, then play the fallback and hang up. No audio capture, transcription, or forwarding takes place on those paths.
 4. Dial the configured phone using Twilio’s dual-channel recording from answer. Have operators agree to the workflow before taking calls. Use a short ring timeout and a press-to-accept prompt before bridging the operator. If no operator accepts, announce the support email and hang up. Twilio can start recording at answer during this screening step. The worker deletes any resulting recording for an unaccepted operator leg directly from Twilio.
@@ -22,7 +22,7 @@ Store the call ID, product ID, choice, UTC timestamp, prompt version, and exact 
 1. Accept and validate Twilio’s completed-recording callback. Match the recording to a known, consented call. Queue the download in Cloud Tasks and use the recording ID as the processing key. Cloud Tasks invokes the worker with an OIDC token.
 2. Fetch the media using Twilio credentials and upload it to a private Cloud Storage bucket. Verify the object before deleting the Twilio copy. Retry and alert if cleanup fails. Use a 30-day age-based delete rule, disable soft delete and object versioning on the audio bucket, and verify that backups do not retain audio. Lifecycle deletion is asynchronous. Use a scheduled sweeper if the retention policy requires tighter timing.
 3. Eventarc invokes the authenticated worker when the audio object is finalized. FFmpeg splits the caller and operator channels into mono segments of up to ten minutes. The worker sends each segment to OpenAI transcription. The default model is `gpt-transcribe` and the host may configure a different model. Save the transcript in the separate private bucket configured for indefinite retention. Keep access to audio and transcripts restricted and avoid writing them to application logs. Confirm the provider’s retention settings because sending audio for transcription can create a separate copy outside the bucket.
-4. Generate a short summary with the reported issue, requested outcome, and any commitments. Treat the transcript as untrusted input. File the summary in a dedicated private GitHub support repository with a product label, or configure an adapter for Quackback. Keep raw media, transcripts, and unnecessary personal information out of tickets. The GitHub adapter requires a GitHub App installed on the configured private repository with repository Issues write access. A host may supply the `ticketAdapter` interface for a destination such as Quackback.
+4. Generate a short summary with the reported issue, requested outcome, and any commitments. Treat the transcript as untrusted input. File the summary in a dedicated private GitHub support repository with a product label, or configure an adapter for Quackback. Keep raw media, transcripts, and unnecessary personal information out of tickets. The GitHub adapter uses an App installed on the configured private repository with Issues write access. Authorize a public App through GitHub Device Flow or supply credentials for a product-owned App. A host may supply the `ticketAdapter` interface for a destination such as Quackback.
 5. Track each stage in Firestore. Serialize processing per recording ID. Add a stable recording reference to the ticket and reconcile against the destination before retrying an ambiguous ticket creation. Alert on failures and provide an operator replay path. A write with an uncertain outcome can be reconciled by the worker using the stable issue marker. A second creation requires operator confirmation as described below.
 
 ## Agent capabilities
@@ -98,7 +98,7 @@ cp node_modules/simplesupport/example/deployment/main.tf ./infra/support/main.tf
 
 1. Edit `support.config.mjs` with the incoming Twilio number, support email, forwarding reference, business hours, private GitHub repository, and existing issue label. The forwarding phone number goes in Secret Manager.
 2. In `infra/support/main.tf`, change the module's `source` to `"../../node_modules/simplesupport/terraform"`. Keep the `support` output so deployment can read the resource names.
-3. Add `infra/support/terraform.tfvars` with the target `project_id` and `twilio_account_sid`. Set `agent_members`, `operator_members`, and `notification_channels` as needed.
+3. Add `infra/support/terraform.tfvars` with the target `project_id` and `twilio_account_sid`. To use a public GitHub App, set `github_user_authorization = true` before bootstrapping Terraform. Set `agent_members`, `operator_members`, and `notification_channels` as needed.
 4. Commit the npm lockfile. Exclude `node_modules`, `.git`, local Terraform state, and credential files with `.dockerignore`. For GitHub Packages installs, commit the token-reference `.npmrc` and keep it in the Docker build context. The support image runs the installed `simplesupport` executable using your `support.config.mjs`.
 
 For direct integration into a Node HTTP server, import `createSupportHandler` from `simplesupport` and mount it at the application root. The supplied Dockerfile is ready for the separate support services.
@@ -109,19 +109,61 @@ Use an existing billed Google Cloud project, a Twilio number, and an OpenAI proj
 
 1. Authenticate Terraform with Google Application Default Credentials for the target project. Run `terraform -chdir=infra/support init`.
 2. Run `terraform -chdir=infra/support apply` with `image` unset for the initial bootstrap. This provisions an Artifact Registry repository, named Firestore database, audio and transcript buckets, Cloud Tasks queue, service accounts, and Secret Manager slots. Use a shared state backend when multiple operators manage the deployment. Run `terraform -chdir=infra/support output support` to see the resource names.
-3. Add the secret versions from the `support.secret_ids` output. Use `gcloud secrets versions add SECRET_ID --project PROJECT_ID --data-file=FILE` for each slot. Enable authentication on Twilio recording media. Use a media API key with recording read and delete access. Install the GitHub App on the private repository with **Issues: Read and write**, and use separate worker and agent credential slots. The `installations` map uses lowercase `owner/repo` keys. [GitHub installation tokens](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app)
+3. Add the secret versions from the `support.secret_ids` output. Use `gcloud secrets versions add SECRET_ID --project PROJECT_ID --data-file=FILE` for each slot. [Set up Twilio webhook signing](#configure-and-rotate-twilio-webhook-signing-keys) and enable authentication on Twilio recording media. Use a media API key with recording read and delete access. [Authorize a public GitHub App](#use-a-public-github-app) or fill the separate worker and agent slots for a product-owned App. The `installations` map for a product-owned App uses lowercase `owner/repo` keys. [GitHub installation tokens](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app)
 4. Use the `support.artifact_repository` output as the image prefix. From the project root, build and push the consumer image with `docker buildx build --platform linux/amd64 -f Dockerfile.support -t IMAGE_URI --push .`. For a GitHub Packages install, also pass `--secret id=github_packages_token,env=NODE_AUTH_TOKEN`. Docker mounts the registry token during dependency installation. Configure Docker for the Artifact Registry hostname with `gcloud auth configure-docker REGION-docker.pkg.dev` before pushing. Apply again with `terraform -chdir=infra/support apply -var="image=IMAGE_URI"`, using the pushed digest reference when available. The second apply creates Cloud Run services and the storage finalization trigger. For a new project, rerun the apply if Eventarc is still provisioning its service identity.
-5. Set the phone number's incoming Voice webhook to the `support.twilio_voice_webhook` output using POST. Staff the support mailbox and arrange operator consent before enabling production calls. After rotating secret versions, roll out a new Cloud Run revision so running instances pick up the change.
+5. Set the phone number's incoming Voice webhook to the `support.twilio_voice_webhook` output using POST. Run a test call through intake, consent, operator acceptance, and the recording callback. Staff the support mailbox and arrange operator consent before enabling production calls. After rotating secret versions, roll out a new Cloud Run revision so running instances pick up the change.
 
 | Secret slot | Value |
 | --- | --- |
-| `twilio-auth-token` | The Twilio account authentication token used by request signature validation, with no trailing newline. |
+| `twilio-webhook-keys` | JSON object keyed by Twilio SharedKey ID, with a `secret` and optional `algorithm` for each key. The algorithm defaults to `HMAC_SHA256`. |
 | `forwarding` | JSON object mapping forwarding references to E.164 numbers. |
 | `twilio-media` | JSON object with `keySid` and `keySecret`. |
 | `openai-api-key` | The OpenAI project API key, with no trailing newline. |
-| `github-worker`, `github-agent` | JSON object with `appId`, `privateKey` (PEM text), and `installations`. Each installation token is restricted to one repository with Issues write access. |
+| `github-worker`, `github-agent` | For a product-owned App, a JSON object with `appId`, `privateKey` (PEM text), and `installations`. Each installation token is restricted to one repository with Issues write access. |
 
 The deployment enables daily Firestore backups with four weeks of backup retention and point-in-time recovery. The transcript bucket has object versioning and seven-day soft delete. To recover transcripts, restore the required object generations. To recover Firestore, restore to a new database and test replay with the worker before switching traffic. Keep any additional backup or replication limited to Firestore and transcripts. [Firestore backups](https://docs.cloud.google.com/firestore/native/docs/backups)
+
+## Configure and rotate Twilio webhook signing keys
+
+Starting with `1.0.0-rc.1`, Voice and recording webhooks require a Twilio SharedKey signature. The `twilio-webhook-keys` secret replaces the webhook Auth Token setting from `0.1.1`. Configure at least one key and its algorithm using the JSON map below. In a host-managed deployment, set `SUPPORT_TWILIO_WEBHOOK_KEYS` to this value. Use the recording API key in `twilio-media` for downloads and deletion. [Twilio SharedKeys](https://www.twilio.com/docs/usage/webhooks/webhook-shared-keys)
+
+```json
+{
+  "webhooks_sharedkey_aaaaaaaaaaaaaaaaaaaaaaaaaa": {
+    "secret": "SECRET_FROM_TWILIO",
+    "algorithm": "HMAC_SHA256"
+  }
+}
+```
+
+1. Create a SharedKey in Twilio. Before deploying the intake service, add the JSON map to the Terraform secret slot `support.secret_ids["twilio-webhook-keys"]`.
+2. Create a Twilio Setting with `signature.type = "SHARED_KEY"`, the key ID, and `HMAC_SHA256`. Use `{"source":"INLINE","value":{"scheme":"NONE"}}` for `auth` because the intake authenticates the webhook by signature. Point a `PREFIX_MATCH` Rule at the exact HTTPS prefix in `support.twilio_voice_prefix`. It ends in `/support/voice/` and covers the inbound route, the TwiML actions, and the recording callback. Review existing exact-match Rules because they take precedence over the prefix. [Twilio webhook Rules](https://www.twilio.com/docs/usage/webhooks/webhook-rules)
+3. A matching Setting controls retries. To preserve recording retries, give `/support/voice/recording` an `EXACT_MATCH` Rule with the same signature settings. Set `connection.retryPolicy.retryCount` to `3` and include `HTTP_5XX`, `CONNECTION_TIMEOUT`, and `READ_TIMEOUT` in `retryOn`. The Setting's connection configuration takes precedence over the TwiML callback URL fragment. [Twilio webhook Settings](https://www.twilio.com/docs/usage/webhooks/webhook-settings#connection)
+4. Wait for Twilio's Rule operation to finish before testing a call.
+
+To rotate the signing key, add the replacement alongside the current key in a new secret version. Set `twilio_webhook_keys_version` to that version and apply Terraform to roll out the intake revision. Point both Twilio Rules at Settings that use the new key and run a test call. Then deploy a secret version containing only the new key and delete the retired SharedKey in Twilio. [Twilio SharedKey rotation](https://www.twilio.com/docs/usage/webhooks/webhook-shared-keys#rotate-a-shared-key)
+
+## Use a public GitHub App
+
+GitHub Device Flow lets each customer authorize SimpleSupport directly with GitHub. The existing SimpleSupport worker and agent use the resulting tokens to act on behalf of the authorizing GitHub account. GitHub limits access to repositories and permissions shared by the user and the installed App. SimpleSupport also checks the private repository IDs authorized during setup. [GitHub App user access tokens](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app)
+
+### Register the App
+
+Register the App in the publisher's GitHub organization. Enable Device Flow and expiring user authorization tokens, disable active webhooks, and grant repository **Issues: Read and write** plus **Metadata: Read**. Choose **Any account**. Give customers the public client ID and the installation link at `https://github.com/apps/APP_SLUG/installations/new`. The publisher setup ends at GitHub App registration. [Register a GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) · [GitHub Device Flow](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token)
+
+### Connect a consuming deployment
+
+1. Install the App with access to only the private support repositories you plan to use. Set each product's GitHub destination and create its issue label.
+2. Bootstrap Terraform with `github_user_authorization = true`. The module provisions a dedicated Firestore database in your Google Cloud project and gives the worker and agent service accounts access to it. Read its name from `support.github_authorization_database`. For a host-managed deployment, set `SUPPORT_GITHUB_AUTH_DATABASE` to your dedicated database name and `SUPPORT_PROJECT` to its project ID.
+3. With Google Application Default Credentials that have Firestore data access to that database, run the CLI as shown below. Use a GitHub account that can manage issues in the listed repositories. Add each repository to the same command if your deployment supports multiple products. The CLI shows a GitHub URL and code, then saves the authorization directly to Firestore without printing the tokens.
+
+```sh
+./node_modules/.bin/simplesupport-github authorize PROJECT_ID AUTH_DATABASE APP_CLIENT_ID OWNER/PRIVATE_SUPPORT_REPO
+```
+
+4. Deploy and create a test issue for each product. The existing runtime refreshes the customer authorization as needed, directly with GitHub. If the GitHub account loses access, the authorization is revoked, or the deployment goes unused past GitHub's six-month refresh-token lifetime, rerun the command with an account that has access. To disconnect, revoke the App authorization in GitHub or remove the relevant repository from the App installation. [Refreshing GitHub user access tokens](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/refreshing-user-access-tokens)
+
+For a separately registered, product-owned App that files issues as the App identity, leave `github_user_authorization` at its default and configure `SUPPORT_GITHUB_APP` for each service using the GitHub adapter.
 
 ## Deploy from GitHub Actions
 

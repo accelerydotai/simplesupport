@@ -14,6 +14,14 @@ npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@0.1.1
 
 For this install, use the default npm registry for the `@accelerydotai` scope. The alias keeps the local import `simplesupport` and the Terraform module at `node_modules/simplesupport/terraform`. Install `zod@4` if you use the sample custom action.
 
+### Preview
+
+The `1.0.0-rc.1` preview adds public GitHub App authorization through Device Flow and requires a Twilio SharedKey for webhook signing. Configure the `twilio-webhook-keys` secret before deploying this version.
+
+```sh
+npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@1.0.0-rc.1
+```
+
 ### GitHub Releases
 
 The public tarball needs no registry credentials.
@@ -42,6 +50,8 @@ npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@0.1.1
 Copy the sample product configuration, Dockerfile, and Terraform root into the consuming application. The Terraform module provisions Cloud Run services for intake, recording processing, and the agent API in an existing Google Cloud project. Deploy from a workstation or with the reusable GitHub Actions workflow. [Installation and deployment guide](phone-support-implementation.md#install-in-a-new-project)
 
 For an existing Node.js HTTP server, use `createSupportHandler(config)` to mount the support routes. Use `defineSupportAction` to add an action and enable it in the product registry. [Agent API and custom actions](phone-support-implementation.md#agent-capabilities)
+
+For the preview, see [rotatable Twilio signing keys](phone-support-implementation.md#configure-and-rotate-twilio-webhook-signing-keys) and [public GitHub App setup](phone-support-implementation.md#use-a-public-github-app).
 
 ## Releases
 

@@ -9,7 +9,7 @@ const spokenEmail = (address) => address.replace('@', ' at ').replaceAll('.', ' 
 const consentPrompt = (item) => 'To speak with support, press 1 to agree to have this call recorded and transcribed for your support case. ' +
   `To decline, press 2. You can also email us at ${spokenEmail(item.supportEmail)}.`;
 
-export function createIntake({ state, products, numbers, enqueue, publicBaseUrl, accountSid, authToken, ringTimeout = 15, maxCallSeconds = 3600 }) {
+export function createIntake({ state, products, numbers, enqueue, publicBaseUrl, accountSid, verifyWebhook, ringTimeout = 15, maxCallSeconds = 3600 }) {
   const origin = new URL(publicBaseUrl);
   if (origin.protocol !== 'https:' || origin.href !== `${origin.origin}/`) throw new Error('SUPPORT_PUBLIC_URL must be an HTTPS origin');
   const url = (route, params = {}) => {
@@ -57,7 +57,7 @@ export function createIntake({ state, products, numbers, enqueue, publicBaseUrl,
   const verified = (callback) => async (req, res, target) => {
     const fields = await readBody(req, 'application/x-www-form-urlencoded');
     const signedURL = `${origin.origin}${target.pathname}${target.search}`;
-    if (!twilio.validateRequest(authToken, req.headers['x-twilio-signature'] ?? '', signedURL, fields)
+    if (!verifyWebhook(req.headers, signedURL, fields)
       || fields.AccountSid !== accountSid || !callSid.test(fields.CallSid)) {
       throw new HttpError(403, 'invalid_twilio_request');
     }

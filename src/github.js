@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { HttpError } from './http.js';
 
 const endpoint = 'https://api.github.com';
-const credentialsSchema = z.object({
+const appCredentials = z.object({
   appId: z.union([z.string().min(1), z.number().int().positive()]),
   privateKey: z.string().min(1),
   installations: z.record(z.string(), z.union([z.string().regex(/^\d+$/), z.number().int().positive()])),
@@ -15,14 +15,8 @@ export class GitHubError extends Error {
   }
 }
 
-export function createGitHub(rawCredentials, fetcher = fetch) {
-  const credentials = credentialsSchema.parse(rawCredentials);
-  const key = createPrivateKey(credentials.privateKey);
-  const tokens = new Map();
-  const pending = new Map();
-  const encoded = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
-
-  async function request(path, token, method = 'GET', body) {
+export function githubRequester(fetcher = fetch) {
+  return async (path, token, method = 'GET', body) => {
     const response = await fetcher(`${endpoint}${path}`, {
       method, redirect: 'error', signal: AbortSignal.timeout(20_000),
       headers: {
@@ -33,35 +27,51 @@ export function createGitHub(rawCredentials, fetcher = fetch) {
     });
     if (!response.ok) throw new GitHubError(response.status);
     return response.json();
-  }
+  };
+}
 
-  async function appToken(repository) {
+export function githubRepoPath(repository) {
+  return `/repos/${repository.split('/').map(encodeURIComponent).join('/')}`;
+}
+
+export function createGitHub(rawCredentials, fetcher = fetch) {
+  const { appId, privateKey, installations } = appCredentials.parse(rawCredentials);
+  const key = createPrivateKey(privateKey);
+  const request = githubRequester(fetcher);
+  const tokens = new Map();
+  const pending = new Map();
+  const encoded = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  return createGitHubClient((repository) => {
     const name = repository.toLowerCase();
-    const installation = Object.hasOwn(credentials.installations, name) && credentials.installations[name];
+    const installation = Object.hasOwn(installations, name) && installations[name];
     if (!installation) throw new Error('GitHub repository has no configured installation');
     const cached = tokens.get(name);
-    if (cached?.expires > Date.now() + 60_000) return cached.token;
+    if (cached?.expires > Date.now() + 60_000) return cached;
     if (pending.has(name)) return pending.get(name);
 
     const now = Math.floor(Date.now() / 1000);
-    const payload = `${encoded({ alg: 'RS256', typ: 'JWT' })}.${encoded({ iat: now - 60, exp: now + 540, iss: String(credentials.appId) })}`;
+    const payload = `${encoded({ alg: 'RS256', typ: 'JWT' })}.${encoded({ iat: now - 60, exp: now + 540, iss: String(appId) })}`;
     const jwt = `${payload}.${sign('RSA-SHA256', Buffer.from(payload), key).toString('base64url')}`;
     const load = request(`/app/installations/${installation}/access_tokens`, jwt, 'POST', {
       repositories: [repository.split('/')[1]], permissions: { issues: 'write' },
     }).then((value) => {
-      tokens.set(name, { token: value.token, expires: Date.parse(value.expires_at) });
-      return value.token;
+      const credentials = { token: value.token, expires: Date.parse(value.expires_at) };
+      tokens.set(name, credentials);
+      return credentials;
     }).finally(() => pending.delete(name));
     pending.set(name, load);
     return load;
-  }
+  }, request);
+}
 
+export function createGitHubClient(getCredentials, request = githubRequester()) {
   async function forProduct(item) {
     const { repository, label } = item.ticket;
-    const path = `/repos/${repository.split('/').map(encodeURIComponent).join('/')}`;
-    const token = await appToken(repository);
+    const path = githubRepoPath(repository);
+    const { token, repositoryId } = await getCredentials(repository);
     const repo = await request(path, token);
-    if (repo.private !== true || repo.full_name?.toLowerCase() !== repository.toLowerCase()) {
+    if (repo.private !== true || repo.full_name?.toLowerCase() !== repository.toLowerCase() ||
+      (repositoryId !== undefined && repo.id !== repositoryId)) {
       throw new Error('Support repository must be private and match the configured name');
     }
     const issueValue = (issue) => ({

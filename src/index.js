@@ -4,7 +4,9 @@ import tasks from '@google-cloud/tasks';
 import { createAgent, agentHandler } from './agent.js';
 import { registry, requireSetting, forwardingNumbers } from './config.js';
 import { createGitHub, githubTicketAdapter } from './github.js';
+import { createAuthorizedGitHub } from './github-authorization.js';
 import { createIntake } from './intake.js';
+import { twilioWebhookVerifier } from './twilio-webhooks.js';
 import { mediaStorage, twilioRecordings } from './media.js';
 import { openAI } from './openai.js';
 import { createState } from './state.js';
@@ -21,7 +23,9 @@ function internalAuth(env) {
 
 function githubClient(products, env, options) {
   if (![...products.byId.values()].some((item) => item.ticket.type === 'github')) return undefined;
-  return options.github ?? createGitHub(JSON.parse(requireSetting(env, 'SUPPORT_GITHUB_APP')));
+  if (options.github) return options.github;
+  if (env.SUPPORT_GITHUB_AUTH_DATABASE) return createAuthorizedGitHub(env);
+  return createGitHub(JSON.parse(requireSetting(env, 'SUPPORT_GITHUB_APP')));
 }
 
 export function createSupportAgent(config, options = {}) {
@@ -79,7 +83,7 @@ export function createSupportHandler(config, options = {}) {
       state, products, numbers: forwardingNumbers(env, products), enqueue: options.enqueue ?? cloudQueue(env, projectId),
       publicBaseUrl: requireSetting(env, 'SUPPORT_PUBLIC_URL'),
       accountSid: requireSetting(env, 'SUPPORT_TWILIO_ACCOUNT'),
-      authToken: requireSetting(env, 'SUPPORT_TWILIO_AUTH_TOKEN'), ringTimeout, maxCallSeconds,
+      verifyWebhook: twilioWebhookVerifier(env), ringTimeout, maxCallSeconds,
     });
   }
 
