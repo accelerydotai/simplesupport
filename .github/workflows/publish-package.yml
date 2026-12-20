@@ -188,6 +188,7 @@ jobs:
       needs.publish.outputs.tag != '' &&
       !startsWith(github.ref, 'refs/heads/download/')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
@@ -215,17 +216,27 @@ jobs:
           expected=$(node -e 'const fs = require("node:fs"); const { createHash } = require("node:crypto"); console.log("sha512-" + createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64"));' "$RUNNER_TEMP/$TARBALL")
           metadata="$RUNNER_TEMP/npm-package.json"
           if npm view "$SPEC" dist.integrity --json --prefer-online --registry "$registry" > "$metadata"; then
-            published=$(jq -er . "$metadata")
+            echo "$SPEC is already available on npmjs.com."
           elif jq -e '.error.code == "E404"' "$metadata" >/dev/null; then
             npm publish "$RUNNER_TEMP/$TARBALL" --registry "$registry" --access public --tag "$DIST_TAG"
-            published=$(npm view "$SPEC" dist.integrity --prefer-online --registry "$registry")
             name=${SPEC%@*}
             version=${SPEC##*@}
-            tags=$(npm view "$name" dist-tags --json --prefer-online --registry "$registry")
-            jq -e --arg tag "$DIST_TAG" --arg version "$version" '.[$tag] == $version' <<< "$tags" >/dev/null
+            for attempt in {1..24}; do
+              if npm view "$SPEC" dist.integrity --json --prefer-online --registry "$registry" --loglevel=error > "$metadata" 2>/dev/null &&
+                tags=$(npm view "$name" dist-tags --json --prefer-online --registry "$registry" --loglevel=error 2>/dev/null) &&
+                jq -e --arg tag "$DIST_TAG" --arg version "$version" '.[$tag] == $version' <<< "$tags" >/dev/null; then
+                break
+              fi
+              if [[ "$attempt" == 24 ]]; then
+                echo "npm accepted $SPEC, but the public registry did not make it available under $DIST_TAG in time." >&2
+                exit 1
+              fi
+              sleep 10
+            done
           else
             exit 1
           fi
+          published=$(jq -er . "$metadata")
           if [[ "$published" != "$expected" ]]; then
             echo "The public npm archive for $SPEC differs from the GitHub Release." >&2
             exit 1
