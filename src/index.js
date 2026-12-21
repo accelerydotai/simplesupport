@@ -12,6 +12,11 @@ import { openAI } from './openai.js';
 import { createState } from './state.js';
 import { internal } from './http.js';
 import { createWorker } from './worker.js';
+import { workerClient } from './worker-client.js';
+import { createVoiceSupport, hasDirectory } from './voice.js';
+import { mailboxFor, resendSender } from './resend.js';
+import { emailResponder, mailWorkerRoutes } from './mail.js';
+import { resendReceiver, resendWebhook } from './resend-inbound.js';
 
 export { defineSupportAction } from './agent.js';
 
@@ -28,27 +33,40 @@ function githubClient(products, env, options) {
   return createGitHub(JSON.parse(requireSetting(env, 'SUPPORT_GITHUB_APP')));
 }
 
-export function createSupportAgent(config, options = {}) {
-  const products = registry(config);
-  const github = githubClient(products, options.env ?? process.env, options);
-  return createAgent({ products, github, actions: config.actions });
+function supportState(env, options) {
+  return options.state ?? createState(new Firestore({
+    projectId: requireSetting(env, 'SUPPORT_PROJECT'), databaseId: requireSetting(env, 'SUPPORT_DATABASE'),
+  }));
 }
 
-function cloudQueue(env, projectId) {
+export function createSupportAgent(config, options = {}) {
+  const products = registry(config);
+  const env = options.env ?? process.env;
+  const github = githubClient(products, env, options);
+  const enabled = (name) => !config.actions?.some((action) => action.name === name) &&
+    [...products.byId.values()].some((item) => item.actions.includes(name));
+  const state = ['set_support_contact', 'link_issue', 'reply_by_email'].some(enabled) ? supportState(env, options) : undefined;
+  const replyByEmail = enabled('reply_by_email') && emailResponder({
+    products, state, sendMail: options.sendMail ?? resendSender(env), recipient: mailboxFor(env),
+  });
+  return createAgent({ products, github, actions: config.actions, state, replyByEmail });
+}
+
+function cloudQueue(env, projectId, { setting, name, route, field }) {
   const queue = new tasks.CloudTasksClient();
-  const parent = queue.queuePath(projectId, requireSetting(env, 'SUPPORT_REGION'), requireSetting(env, 'SUPPORT_QUEUE'));
+  const parent = queue.queuePath(projectId, requireSetting(env, 'SUPPORT_REGION'), requireSetting(env, setting));
   const audience = new URL(requireSetting(env, 'SUPPORT_WORKER_URL')).origin;
   const serviceAccountEmail = requireSetting(env, 'SUPPORT_TASK_CALLER');
   return async (id) => {
     try {
       await queue.createTask({
         parent, task: {
-          name: `${parent}/tasks/recording-${id}`,
+          name: `${parent}/tasks/${name}-${id}`,
           dispatchDeadline: { seconds: 300 },
           httpRequest: {
-            httpMethod: 'POST', url: `${audience}${internal}/download`,
+            httpMethod: 'POST', url: `${audience}${internal}/${route}`,
             headers: { 'content-type': 'application/json' },
-            body: Buffer.from(JSON.stringify({ recordingId: id })),
+            body: Buffer.from(JSON.stringify({ [field]: id })),
             oidcToken: { audience, serviceAccountEmail },
           },
         },
@@ -67,20 +85,31 @@ export function createSupportHandler(config, options = {}) {
 
   const products = registry(config);
   const projectId = requireSetting(env, 'SUPPORT_PROJECT');
-  const state = options.state ?? createState(new Firestore({
-    projectId, databaseId: requireSetting(env, 'SUPPORT_DATABASE'),
-  }));
+  const state = supportState(env, options);
+  const verifyCallers = [...products.byId.values()].some((item) => hasDirectory(item, config));
+  const useResend = env.SUPPORT_RESEND_RECEIVING === 'true';
+  if (useResend !== Boolean(products.mailProducts.size)) {
+    throw new Error('Enable Resend receiving and configure mailProductIds together');
+  }
 
   if (role === 'intake') {
-    if (!products.byNumber.size) throw new Error('Configure at least one support phone number');
+    if (!products.byNumber.size && !products.mailProducts.size) throw new Error('Configure at least one support phone number');
     const ringTimeout = config.ringTimeout ?? 15;
     const maxCallSeconds = config.maxCallSeconds ?? 3600;
     if (!Number.isInteger(ringTimeout) || ringTimeout < 5 || ringTimeout > 30 ||
       !Number.isInteger(maxCallSeconds) || maxCallSeconds < 60 || maxCallSeconds > 3600) {
       throw new Error('Invalid ring timeout or call time limit');
     }
+    const needsWorker = verifyCallers || products.mailProducts.size || [...products.byId.values()].some((item) => item.voice.mode === 'ai');
+    const emailRoutes = useResend ? resendWebhook(env, options.enqueueMail ?? cloudQueue(env, projectId, {
+      setting: 'SUPPORT_MAIL_QUEUE', name: 'resend', route: 'resend', field: 'emailId',
+    })) : undefined;
     return createIntake({
-      state, products, numbers: forwardingNumbers(env, products), enqueue: options.enqueue ?? cloudQueue(env, projectId),
+      config, state, products, worker: needsWorker ? workerClient(env) : undefined,
+      emailRoutes, numbers: forwardingNumbers(env, products),
+      enqueue: options.enqueue ?? cloudQueue(env, projectId, {
+        setting: 'SUPPORT_QUEUE', name: 'recording', route: 'download', field: 'recordingId',
+      }),
       publicBaseUrl: requireSetting(env, 'SUPPORT_PUBLIC_URL'),
       accountSid: requireSetting(env, 'SUPPORT_TWILIO_ACCOUNT'),
       verifyWebhook: twilioWebhookVerifier(env), ringTimeout, maxCallSeconds,
@@ -100,16 +129,23 @@ export function createSupportHandler(config, options = {}) {
   const audioBucket = requireSetting(env, 'SUPPORT_AUDIO_BUCKET');
   const transcriptsBucket = requireSetting(env, 'SUPPORT_TRANSCRIPTS_BUCKET');
   const storage = new Storage({ projectId });
+  const model = options.model ?? openAI({
+    apiKey: requireSetting(env, 'SUPPORT_OPENAI_API_KEY'),
+    transcriptionModel: config.transcriptionModel, summaryModel: config.summaryModel, voiceModel: config.voiceModel,
+  });
+  const sendMail = verifyCallers || products.mailProducts.size ? options.sendMail ?? resendSender(env) : undefined;
+  const voice = createVoiceSupport({ config, state, products, github, sendMail, model });
+  const mailRoutes = products.mailProducts.size ? mailWorkerRoutes({
+    state, products, config, sendMail, model, adapter: adapters.github, publicBaseUrl: requireSetting(env, 'SUPPORT_PUBLIC_URL'),
+    recipient: mailboxFor(env),
+    resend: useResend ? resendReceiver(env, options.resendFetch) : undefined,
+  }) : undefined;
   return createWorker({
-    state, products, token, audioBucket, adapters,
+    state, products, token, audioBucket, transcriptsBucket, adapters, voice, model, mailRoutes,
     storage: options.storage ?? mediaStorage(storage.bucket(audioBucket), storage.bucket(transcriptsBucket)),
     twilio: options.twilio ?? twilioRecordings({
       accountSid: requireSetting(env, 'SUPPORT_TWILIO_ACCOUNT'),
       ...JSON.parse(requireSetting(env, 'SUPPORT_TWILIO_MEDIA')),
-    }),
-    model: options.model ?? openAI({
-      apiKey: requireSetting(env, 'SUPPORT_OPENAI_API_KEY'),
-      transcriptionModel: config.transcriptionModel, summaryModel: config.summaryModel,
     }),
     split: options.split,
   });

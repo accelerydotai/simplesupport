@@ -5,6 +5,7 @@ node_modules
 **/*.tfstate*
 **/*.tfplan
 **/.env*
+.support-dev
 *.tgz
 
 gha-creds-*.json

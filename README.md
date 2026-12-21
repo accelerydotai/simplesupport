@@ -1,6 +1,6 @@
 # SimpleSupport
 
-SimpleSupport adds phone support to Node.js applications. It handles Twilio call routing and recording consent, transcribes completed calls, and files support summaries as issues in a configured private GitHub repository. It also provides an authenticated API for product-specific support actions.
+SimpleSupport adds phone and email support to Node.js applications. The intake service handles consent and customer requests. A private worker transcribes calls and creates or updates issues in your private GitHub repository. Your application controls account verification and the actions available to support staff.
 
 The npm package `@accelerydotai/simplesupport` includes the Node.js runtime, a Terraform module for Google Cloud, and deployment examples. Get the public tarball from [GitHub Releases](https://github.com/accelerydotai/simplesupport/releases).
 
@@ -16,11 +16,19 @@ For this install, use the default npm registry for the `@accelerydotai` scope. T
 
 ### Preview
 
-The `1.0.0-rc.1` preview adds public GitHub App authorization through Device Flow and requires a Twilio SharedKey for webhook signing. Configure the `twilio-webhook-keys` secret before deploying this version.
+This checkout contains the `1.0.0-rc.4` preview. [Configure conversations and Resend](conversations.md) · [Example configuration](example/conversations.config.mjs)
+
+- After consent, callers can choose an existing request. An eight-digit code goes to the email their application account already verified. They hear only their own open titles and choose one by keypad. The worker comments on that issue with a Google Cloud access-controlled transcript link.
+- Choose screened operator calls or an automated assistant for each product. Twilio handles speech and playback. SimpleSupport uses OpenAI or your own reply function for conversation.
+- [Receive mail directly in Resend or forward an existing mailbox](conversations.md#receive-mail-in-cloud-run) to run email support entirely in Cloud Run. SimpleSupport verifies the webhook and the original recipient, then sends a private link to a product-specific support form. Subsequent emails and calls can continue that issue. Staff can reply through the authenticated API.
+
+Check the published `next` tag before installing. Until this preview is available on npm, run `npm ci` and `npm pack` in this checkout. Install the resulting archive in the consuming project with `npm install --save-exact /path/to/simplesupport-1.0.0-rc.4.tgz`.
 
 ```sh
-npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@1.0.0-rc.1
+npm view @accelerydotai/simplesupport dist-tags --registry=https://registry.npmjs.org
 ```
+
+Beginning with `1.0.0-rc.1`, the preview supports public GitHub App authorization through Device Flow and requires a Twilio SharedKey for webhook signing. Configure the `twilio-webhook-keys` secret before deployment.
 
 ### GitHub Releases
 
@@ -52,6 +60,12 @@ Copy the sample product configuration, Dockerfile, and Terraform root into the c
 For an existing Node.js HTTP server, use `createSupportHandler(config)` to mount the support routes. Use `defineSupportAction` to add an action and enable it in the product registry. [Agent API and custom actions](phone-support-implementation.md#agent-capabilities)
 
 For the preview, see [rotatable Twilio signing keys](phone-support-implementation.md#configure-and-rotate-twilio-webhook-signing-keys) and [public GitHub App setup](phone-support-implementation.md#use-a-public-github-app).
+
+## Test a checkout
+
+Run `npm ci` and `npm test` on Node.js 22 or newer. With Docker, FFmpeg and FFprobe installed, run `npm run test:integration` to exercise the signed Resend webhook, form, returning call and agent reply against local services. The tests use synthetic data and require no live provider credentials.
+
+With Terraform 1.7 or newer, run `terraform -chdir=terraform init -backend=false` followed by `terraform -chdir=terraform test` to check mailbox isolation, service permissions and credential provisioning with a mock Google provider.
 
 ## Releases
 

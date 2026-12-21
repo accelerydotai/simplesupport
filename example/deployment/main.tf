@@ -29,6 +29,35 @@ variable "github_user_authorization" {
   type    = bool
   default = false
 }
+variable "enable_ai_voice" {
+  type    = bool
+  default = false
+}
+variable "enable_operator_forwarding" {
+  type    = bool
+  default = true
+}
+variable "enable_email" {
+  type    = bool
+  default = false
+}
+variable "enable_email_receiving" {
+  type    = bool
+  default = false
+}
+variable "support_mailbox" {
+  type    = string
+  default = null
+}
+variable "resend_forward_to" {
+  type    = string
+  default = null
+}
+variable "enable_email_replies" {
+  type    = bool
+  default = false
+}
+
 
 module "support" {
   source = "../../terraform"
@@ -40,6 +69,13 @@ module "support" {
   operator_members            = var.operator_members
   notification_channels       = var.notification_channels
   github_user_authorization   = var.github_user_authorization
+  enable_ai_voice             = var.enable_ai_voice
+  enable_operator_forwarding  = var.enable_operator_forwarding
+  enable_email                = var.enable_email
+  enable_email_receiving      = var.enable_email_receiving
+  support_mailbox             = var.support_mailbox
+  resend_forward_to           = var.resend_forward_to
+  enable_email_replies        = var.enable_email_replies
   twilio_webhook_keys_version = var.twilio_webhook_keys_version
 }
 

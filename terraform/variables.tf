@@ -70,6 +70,56 @@ variable "enable_agent" {
   default     = true
 }
 
+variable "enable_ai_voice" {
+  type        = bool
+  description = "Allow intake to invoke the private voice worker for automated calls."
+  default     = false
+}
+
+variable "enable_operator_forwarding" {
+  type        = bool
+  description = "Provision the forwarding secret for deployments with at least one operator product."
+  default     = true
+}
+
+variable "enable_email" {
+  type        = bool
+  description = "Enable Resend delivery for account verification and support email."
+  default     = false
+}
+
+variable "enable_email_receiving" {
+  type        = bool
+  description = "Provision the Resend receiving webhook and mail queue."
+  default     = false
+}
+
+variable "support_mailbox" {
+  type        = string
+  description = "Exact sender and recipient address. Required when email is enabled."
+  default     = null
+  validation {
+    condition     = var.support_mailbox == null ? true : length(var.support_mailbox) <= 254 && can(regex("^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$", var.support_mailbox))
+    error_message = "Supply a valid email address."
+  }
+}
+
+variable "resend_forward_to" {
+  type        = string
+  default     = null
+  description = "Optional dedicated Resend address for mail forwarded from support_mailbox. Leave unset for direct receiving."
+  validation {
+    condition     = var.resend_forward_to == null ? true : can(regex("^[a-z0-9][a-z0-9_-]{0,63}(@[a-z0-9-]+([.][a-z0-9-]+)+)?$", var.resend_forward_to))
+    error_message = "Use a lower-case receiving address or a managed Resend alias."
+  }
+}
+
+variable "enable_email_replies" {
+  type        = bool
+  description = "Provision a sending-only Resend key for the agent's opt-in reply_by_email action."
+  default     = false
+}
+
 variable "enable_github" {
   type        = bool
   description = "Enable the GitHub adapter and provision its credential slots. Disable when all products use a custom ticket adapter."

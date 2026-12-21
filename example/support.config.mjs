@@ -20,7 +20,7 @@ export default {
     id: 'example',
     name: 'Example',
     aliases: [],
-    supportEmail: 'support@example.com',
+    supportEmail: process.env.SUPPORT_MAILBOX,
     forwardingRef: 'example-operator',
     ticket: { type: 'github', repository: 'your-org/private-support', label: 'example' },
     actions: ['get_issue', 'create_issue', 'comment_on_issue', 'update_issue', 'request_follow_up'],

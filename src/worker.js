@@ -1,42 +1,22 @@
-import { z } from 'zod';
+import { fileTicket } from './tickets.js';
 import { recordingSid } from './config.js';
 import { handler, HttpError, internal, readBody, reply, requireObject } from './http.js';
 import { transcribeChannels } from './media.js';
 
 const finalized = 'google.cloud.storage.object.v1.finalized';
-const gracePeriod = 5 * 60_000;
 
-function scrub(text, length) {
-  return text.normalize('NFKC')
-    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted email]')
-    .replace(/\b(?:https?:\/\/|www\.)\S+/gi, '[redacted link]')
-    .replace(/\+?\d[\d ().-]{6,}\d/g, '[redacted number]')
-    .replace(/[@\u0000-\u001f\u007f]/g, ' ')
-    .replace(/\s+/g, ' ').trim().slice(0, length);
-}
-
-function ticketText(summary, marker) {
-  const field = (label, text) => `${label}\n\n    ${scrub(text, 700) || 'None stated'}`;
-  return {
-    title: scrub(summary.title, 150) || 'Phone support case',
-    body: [
-      field('Reported issue', summary.issue), field('Requested outcome', summary.requestedOutcome),
-      field('Operator commitments', summary.commitments), marker,
-    ].join('\n\n'),
-  };
-}
-
-export function createWorker({ state, products, storage, twilio, model, adapters, audioBucket, token, split = transcribeChannels }) {
+export function createWorker({ state, products, storage, twilio, model, adapters, audioBucket, transcriptsBucket, token, voice, mailRoutes, split = transcribeChannels }) {
   async function download(id, current, save) {
     if (current.twilioDeleted) return { stage: current.stage };
-    if (current.operatorAccepted && !current.audio) {
+    const accepted = current.operatorAccepted || current.automated;
+    if (accepted && !current.audio) {
       const audio = await storage.storeAudio(id, twilio.download);
       await save({ audio, stage: 'audio_stored' });
     }
     await twilio.remove(id);
     await save({
       twilioDeleted: true, cleanupError: null,
-      ...(!current.operatorAccepted ? { stage: 'discarded' } : {}),
+      ...(!accepted ? { stage: 'discarded' } : {}),
     });
     return { stage: current.stage };
   }
@@ -47,42 +27,25 @@ export function createWorker({ state, products, storage, twilio, model, adapters
     if (generation && generation !== current.audio.generation) throw new HttpError(409, 'unexpected_audio_generation');
     const product = products.byId.get(current.productId);
     if (!product) throw new Error('Recorded product is missing from registry');
-    const adapter = adapters[product.ticket.type];
-    const destination = JSON.stringify(product.ticket);
-    const marker = `<!-- simplesupport:${id} -->`;
-    async function finish(ticket) {
-      const value = z.object({ url: z.url({ protocol: /^https$/ }), number: z.number().int().positive().optional() }).parse(ticket);
-      await save({ ticket: value, stage: 'ticket_created' });
-      return { stage: current.stage, ticket: value };
-    }
-    if (current.ticketIntent) {
-      if (current.ticketIntent.destination !== destination) throw new HttpError(409, 'ticket_destination_changed');
-      const found = await adapter.find({ product, marker, since: current.ticketIntent.since });
-      if (found) return finish(found);
-      if (!confirmNoIssue || Date.now() - Date.parse(current.ticketIntent.startedAt) < gracePeriod) {
-        throw new HttpError(409, 'ticket_creation_unconfirmed');
-      }
-    }
-    let transcript = await storage.readTranscript(id);
-    if (!transcript) {
-      const wav = await storage.readAudio(id, current.audio);
-      const channels = await split(wav, model.transcribe);
-      transcript = await storage.storeTranscript(id, { recordingId: id, productId: product.id, channels });
-    }
-    if (current.stage !== 'transcript_saved') await save({ stage: 'transcript_saved' });
-    const summary = await model.summarize(transcript);
-    const ticket = ticketText(summary, marker);
-    const create = product.ticket.type === 'github'
-      ? await adapter.prepare({ product })
-      : (input) => adapter.create({ product, ...input });
-    const now = Date.now();
-    await save({
-      ticketIntent: {
-        startedAt: new Date(now).toISOString(), destination,
-        since: current.ticketIntent?.since ?? new Date(now - gracePeriod).toISOString(),
+    if (current.target && !current.owner) throw new HttpError(403, 'issue_not_linked');
+    const ticket = await fileTicket({
+      product, adapter: adapters[product.ticket.type], requests: state.requests, current, save, confirmNoIssue,
+      marker: `<!-- simplesupport:${id} -->`,
+      async describe() {
+        let transcript = await storage.readTranscript(id);
+        if (!transcript) {
+          const wav = await storage.readAudio(id, current.audio);
+          const channels = await split(wav, model.transcribe);
+          transcript = await storage.storeTranscript(id, { recordingId: id, productId: product.id, channels });
+        }
+        if (current.stage !== 'transcript_saved') await save({ stage: 'transcript_saved' });
+        const summary = await model.summarize(transcript);
+        const link = product.ticket.type === 'github' &&
+          `https://storage.cloud.google.com/${encodeURIComponent(transcriptsBucket)}/transcripts/${id}.json`;
+        return { summary, link };
       },
     });
-    return finish(await create({ marker, ...ticket }));
+    return { stage: current.stage, ticket };
   }
 
   function validateId(id) {
@@ -93,7 +56,7 @@ export function createWorker({ state, products, storage, twilio, model, adapters
     try {
       return await download(id, current, save);
     } catch (error) {
-      const code = current.audio || !current.operatorAccepted ? 'twilio_cleanup_failed' : 'audio_copy_failed';
+      const code = current.audio || !(current.operatorAccepted || current.automated) ? 'twilio_cleanup_failed' : 'audio_copy_failed';
       console.error(JSON.stringify({ severity: 'ERROR', event: 'support_cleanup_failed', id, code }));
       await save({ cleanupError: { code, time: new Date().toISOString() } });
       throw error;
@@ -101,6 +64,10 @@ export function createWorker({ state, products, storage, twilio, model, adapters
   }
 
   return handler({
+    ...mailRoutes,
+    [`POST ${internal}/voice`]: async (req, res) => {
+      reply(res, 200, await voice(await readBody(req, 'application/json')));
+    },
     [`POST ${internal}/download`]: async (req, res) => {
       const { recordingId: id } = requireObject(await readBody(req, 'application/json'));
       validateId(id);

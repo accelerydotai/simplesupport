@@ -59,7 +59,7 @@ resource "google_monitoring_alert_policy" "failures" {
       filter = <<-FILTER
         resource.type="cloud_run_revision"
         resource.labels.service_name=~"^${var.name}-(intake|worker|agent)$"
-        jsonPayload.event=~"^support_(recording_failed|recording_absent|cleanup_failed|consent_write_failed|request_failed)$"
+        jsonPayload.event=~"^support_(recording_failed|recording_absent|cleanup_failed|consent_write_failed|request_failed|voice_reply_failed|mail_failed)$"
       FILTER
     }
   }

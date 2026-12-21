@@ -1,7 +1,7 @@
 {
   "name": "simplesupport",
-  "version": "1.0.0-rc.1",
-  "description": "Embeddable phone support for Twilio, Google Cloud and GitHub",
+  "version": "1.0.0-rc.4",
+  "description": "Embeddable phone and email support for Twilio, Resend, Google Cloud and GitHub",
   "type": "module",
   "engines": {
     "node": ">=22"
@@ -14,13 +14,16 @@
     "simplesupport-github": "./src/connect-github.js"
   },
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "test:integration": "node --test integration/conversations.mjs"
   },
   "files": [
     "src/*.js",
     "terraform/*.tf",
     "example/Dockerfile",
     "example/support.config.mjs",
+    "example/conversations.config.mjs",
+    "conversations.md",
     "example/deployment/*.tf",
     "phone-support-implementation.md",
     ".github/workflows/deploy-support.yml",
@@ -31,6 +34,9 @@
     "@google-cloud/firestore": "^9.4.1",
     "@google-cloud/storage": "^9.1.0",
     "@google-cloud/tasks": "^7.4.1",
+    "google-auth-library": "^11.4.1",
+    "mailparser": "^3.15.6",
+    "svix": "^2.11.2",
     "twilio": "^6.4.1",
     "zod": "^4.0.0"
   },

@@ -3,19 +3,24 @@ data "google_project" "support" {
 }
 
 locals {
-  services = toset(var.enable_agent ? ["intake", "worker", "agent"] : ["intake", "worker"])
+  services       = toset(var.enable_agent ? ["intake", "worker", "agent"] : ["intake", "worker"])
+  resend_inbound = var.enable_email_receiving
   public_url = trimsuffix(coalesce(
     var.public_url, "https://${var.name}-intake-${data.google_project.support.number}.${var.region}.run.app"
   ), "/")
   use_github_user_authorization = var.enable_github && var.github_user_authorization
   use_product_github_app        = var.enable_github && !var.github_user_authorization
+  agent_email                   = var.enable_agent && var.enable_email_replies
   credential_slots = merge(
     {
       twilio-webhook-keys = { role = "intake", env = "SUPPORT_TWILIO_WEBHOOK_KEYS" }
-      forwarding          = { role = "intake", env = "SUPPORT_FORWARDING" }
       twilio-media        = { role = "worker", env = "SUPPORT_TWILIO_MEDIA" }
       openai-api-key      = { role = "worker", env = "SUPPORT_OPENAI_API_KEY" }
     },
+    var.enable_operator_forwarding ? { forwarding = { role = "intake", env = "SUPPORT_FORWARDING" } } : {},
+    var.enable_email ? { resend-api-key = { role = "worker", env = "SUPPORT_RESEND_API_KEY" } } : {},
+    local.resend_inbound ? { resend-webhook-secret = { role = "intake", env = "SUPPORT_RESEND_WEBHOOK_SECRET" } } : {},
+    local.agent_email ? { resend-reply-key = { role = "agent", env = "SUPPORT_RESEND_API_KEY" } } : {},
     local.use_product_github_app ? { github-worker = { role = "worker", env = "SUPPORT_GITHUB_APP" } } : {},
     local.use_product_github_app && var.enable_agent ? { github-agent = { role = "agent", env = "SUPPORT_GITHUB_APP" } } : {},
   )
@@ -23,8 +28,10 @@ locals {
     SUPPORT_PROJECT              = var.project_id
     SUPPORT_GITHUB_AUTH_DATABASE = google_firestore_database.github_authorization[0].name
   } : {}
+  mailbox_env    = var.support_mailbox == null ? {} : { SUPPORT_MAILBOX = lower(var.support_mailbox) }
+  forwarding_env = var.resend_forward_to == null ? {} : { SUPPORT_RESEND_FORWARD_TO = var.resend_forward_to }
   runtime_env = {
-    intake = {
+    intake = merge({
       SUPPORT_PROJECT        = var.project_id
       SUPPORT_REGION         = var.region
       SUPPORT_DATABASE       = google_firestore_database.support.name
@@ -33,23 +40,50 @@ locals {
       SUPPORT_WORKER_URL     = "https://${var.name}-worker-${data.google_project.support.number}.${var.region}.run.app"
       SUPPORT_TASK_CALLER    = google_service_account.support["tasks"].email
       SUPPORT_TWILIO_ACCOUNT = var.twilio_account_sid
-    }
-    worker = {
+      }, local.resend_inbound ? {
+      SUPPORT_MAIL_QUEUE       = google_cloud_tasks_queue.mail[0].name
+      SUPPORT_RESEND_RECEIVING = "true"
+    } : {}, local.mailbox_env, local.forwarding_env)
+    worker = merge({
       SUPPORT_TRUST_CLOUD_RUN_IAM = "true"
+      SUPPORT_PUBLIC_URL          = local.public_url
       SUPPORT_PROJECT             = var.project_id
       SUPPORT_DATABASE            = google_firestore_database.support.name
       SUPPORT_AUDIO_BUCKET        = google_storage_bucket.support["audio"].name
       SUPPORT_TRANSCRIPTS_BUCKET  = google_storage_bucket.support["transcripts"].name
       SUPPORT_TWILIO_ACCOUNT      = var.twilio_account_sid
+    }, local.mailbox_env, local.resend_inbound ? { SUPPORT_RESEND_RECEIVING = "true" } : {}, local.forwarding_env)
+    agent = merge({
+      SUPPORT_TRUST_CLOUD_RUN_IAM = "true"
+      SUPPORT_PROJECT             = var.project_id
+      SUPPORT_DATABASE            = google_firestore_database.support.name
+    }, local.mailbox_env)
+  }
+}
+
+resource "terraform_data" "email_configuration" {
+  count = var.enable_email || local.resend_inbound || var.enable_email_replies || var.resend_forward_to != null ? 1 : 0
+
+  lifecycle {
+    precondition {
+      condition     = var.enable_email && var.support_mailbox != null
+      error_message = "Enable email and supply support_mailbox for Resend delivery."
     }
-    agent = { SUPPORT_TRUST_CLOUD_RUN_IAM = "true" }
+    precondition {
+      condition     = !var.enable_email_replies || (var.enable_agent && local.resend_inbound)
+      error_message = "Email replies require the agent and Resend receiving."
+    }
+    precondition {
+      condition     = var.resend_forward_to == null ? true : local.resend_inbound && var.resend_forward_to != try(lower(var.support_mailbox), "")
+      error_message = "Forwarding requires Resend receiving and a destination different from support_mailbox."
+    }
   }
 }
 
 resource "google_project_service" "support" {
   for_each = toset([
     "artifactregistry.googleapis.com", "cloudtasks.googleapis.com", "eventarc.googleapis.com",
-    "firestore.googleapis.com", "iam.googleapis.com", "logging.googleapis.com",
+    "firestore.googleapis.com", "iam.googleapis.com", "iamcredentials.googleapis.com", "logging.googleapis.com",
     "monitoring.googleapis.com", "pubsub.googleapis.com", "run.googleapis.com",
     "secretmanager.googleapis.com", "storage.googleapis.com",
   ])
@@ -95,8 +129,18 @@ resource "google_firestore_backup_schedule" "consent" {
   daily_recurrence {}
 }
 
+resource "google_firestore_field" "voice_session_expiry" {
+  project    = var.project_id
+  database   = google_firestore_database.support.name
+  collection = "supportVoiceSessions"
+  field      = "purgeAt"
+
+  ttl_config {}
+  index_config {}
+}
+
 resource "google_project_iam_member" "firestore" {
-  for_each = toset(["intake", "worker"])
+  for_each = var.enable_email ? local.services : toset(["intake", "worker"])
   project  = var.project_id
   role     = "roles/datastore.user"
   member   = "serviceAccount:${google_service_account.support[each.key].email}"
@@ -219,6 +263,36 @@ resource "google_cloud_tasks_queue_iam_member" "intake" {
   member   = "serviceAccount:${google_service_account.support["intake"].email}"
 }
 
+resource "google_cloud_tasks_queue" "mail" {
+  count    = local.resend_inbound ? 1 : 0
+  project  = var.project_id
+  location = var.region
+  name     = "${var.name}-mail"
+
+
+  rate_limits {
+    max_concurrent_dispatches = 2
+    max_dispatches_per_second = 2
+  }
+  retry_config {
+    max_attempts       = 100
+    max_retry_duration = "86400s"
+    min_backoff        = "10s"
+    max_backoff        = "900s"
+    max_doublings      = 6
+  }
+  depends_on = [google_project_service.support]
+}
+
+resource "google_cloud_tasks_queue_iam_member" "mail" {
+  count    = local.resend_inbound ? 1 : 0
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_tasks_queue.mail[0].name
+  role     = "roles/cloudtasks.enqueuer"
+  member   = "serviceAccount:${google_service_account.support["intake"].email}"
+}
+
 resource "google_service_account_iam_member" "task_token" {
   for_each = {
     intake = "serviceAccount:${google_service_account.support["intake"].email}"
@@ -268,7 +342,10 @@ resource "google_cloud_run_v2_service" "support" {
         }
       }
       dynamic "env" {
-        for_each = { for slot, config in local.credential_slots : slot => config.env if config.role == each.key }
+        for_each = {
+          for slot, config in local.credential_slots : slot => config.env
+          if config.role == each.key
+        }
         content {
           name = env.value
           value_source {
@@ -286,6 +363,7 @@ resource "google_cloud_run_v2_service" "support" {
     google_secret_manager_secret_iam_member.runtime, google_cloud_tasks_queue_iam_member.intake,
     google_service_account_iam_member.task_token, google_storage_bucket_iam_member.worker,
     google_project_iam_member.firestore, google_project_iam_member.github_authorization,
+    google_cloud_tasks_queue_iam_member.mail,
   ]
 }
 
@@ -295,6 +373,9 @@ resource "google_cloud_run_v2_service_iam_member" "worker" {
       tasks  = "serviceAccount:${google_service_account.support["tasks"].email}"
       events = "serviceAccount:${google_service_account.support["events"].email}"
     },
+    var.enable_ai_voice || var.enable_email ? {
+      intake = "serviceAccount:${google_service_account.support["intake"].email}"
+    } : {},
     { for member in var.operator_members : member => member },
   )
   project  = var.project_id

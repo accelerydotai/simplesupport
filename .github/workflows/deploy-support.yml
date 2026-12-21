@@ -150,7 +150,7 @@ jobs:
           printf '{"image":null}\n' > "$bootstrap_vars"
           terraform -chdir="$TF_DIRECTORY" apply -input=false -auto-approve -lock-timeout=5m \
             -var="project_id=$DEPLOY_PROJECT" -var-file="$bootstrap_vars"
-          terraform -chdir="$TF_DIRECTORY" output -json support | jq '.secret_ids, .artifact_repository'
+          terraform -chdir="$TF_DIRECTORY" output -json support | jq '.secret_ids, .artifact_repository, .resend_webhook'
 
       - name: Push support image
         if: ${{ !inputs.bootstrap_only }}
@@ -180,4 +180,4 @@ jobs:
         run: |
           terraform -chdir="$TF_DIRECTORY" apply -input=false -auto-approve -lock-timeout=5m \
             -var="project_id=$DEPLOY_PROJECT" -var="image=$DEPLOY_IMAGE"
-          terraform -chdir="$TF_DIRECTORY" output -json support | jq '{twilio_voice_webhook, worker_url, agent_url}'
+          terraform -chdir="$TF_DIRECTORY" output -json support | jq '{twilio_voice_webhook, resend_webhook, worker_url, agent_url}'

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { GitHubError } from './github.js';
 import { handler, HttpError, internal, readBody, reply, requireObject } from './http.js';
+import { contact, ownerFor, userId } from './requests.js';
 
 export function defineSupportAction(action) {
   if (!/^[a-z][a-z0-9_-]{0,63}$/.test(action.name) || !action.description ||
@@ -19,6 +20,11 @@ const defaults = [
     name: 'get_issue', description: 'Read an issue labeled for this product.',
     input: z.strictObject({ number }),
     run: ({ number }, { issues }) => issues.get(number),
+  }),
+  defineSupportAction({
+    name: 'list_issue_comments', description: 'Read up to 100 comments on a product issue.',
+    input: z.strictObject({ number, page: z.number().int().positive().optional() }),
+    run: (input, { issues }) => issues.listComments(input),
   }),
   defineSupportAction({
     name: 'create_issue', description: 'Create an issue with the configured product label.',
@@ -40,8 +46,25 @@ const defaults = [
   }),
 ];
 
-export function createAgent({ products, actions = [], github }) {
+export function createAgent({ products, actions = [], github, state, replyByEmail }) {
   const available = new Map(defaults.map((action) => [action.name, action]));
+  const directory = defineSupportAction({
+    name: 'set_support_contact', description: 'Register an account phone and its app-verified email, or pass null to revoke.',
+    input: z.strictObject({ userId, contact: contact.nullable() }),
+    run: (input, { product }) => state.requests.setContact(products.byId.get(product.id), input),
+  });
+  for (const action of [directory, defineSupportAction({
+    name: 'link_issue', description: 'Associate an existing product issue with an application account.',
+    input: z.strictObject({ userId, number }),
+    run: async (input, { product, issues }) => {
+      const issue = await issues.get(input.number);
+      return state.requests.link(ownerFor(products.byId.get(product.id), input.userId), issue);
+    },
+  }), defineSupportAction({
+    name: 'reply_by_email', description: 'Send an explicit reply to the sender of a product email thread.',
+    input: z.strictObject({ number, body: body.min(1), requestId: z.uuid() }),
+    run: (input, { product, issues }) => replyByEmail(products.byId.get(product.id), issues, input),
+  })]) available.set(action.name, action);
   const customNames = new Set();
   for (const definition of actions) {
     const action = defineSupportAction(definition);
@@ -79,9 +102,9 @@ export function createAgent({ products, actions = [], github }) {
       const item = products.byId.get(productId);
       const context = { product: Object.freeze({ id: item.id, name: item.name }) };
       try {
-        if (item.ticket.type === 'github') {
-          const { get, create, comment, update } = await github.forProduct(item);
-          context.issues = Object.freeze({ get, create, comment, update });
+        if (item.ticket.type === 'github' && action !== directory) {
+          const { get, create, comment, update, listComments } = await github.forProduct(item);
+          context.issues = Object.freeze({ get, create, comment, update, listComments });
         }
         return await action.run(validated.data, Object.freeze(context));
       } catch (error) {

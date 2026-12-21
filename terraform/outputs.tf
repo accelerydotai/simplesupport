@@ -14,6 +14,11 @@ output "worker_url" {
   value = try(google_cloud_run_v2_service.support["worker"].uri, null)
 }
 
+output "resend_webhook" {
+  value       = local.resend_inbound ? "${local.public_url}/support/email/resend" : null
+  description = "Subscribe this URL to email.received. Available at bootstrap so the signing secret can be set before deploying the image."
+}
+
 output "agent_url" {
   value = try(google_cloud_run_v2_service.support["agent"].uri, null)
 }

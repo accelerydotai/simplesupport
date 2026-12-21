@@ -11,26 +11,39 @@ export class HttpError extends Error {
   }
 }
 
-export async function readBody(request, type) {
+function requireType(request, type) {
   if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== type) {
     throw new HttpError(415, 'unsupported_content_type');
   }
-  const read = async (chunks) => {
-    let size = 0;
-    const buffers = [];
-    for await (const chunk of chunks) {
-      const buffer = Buffer.from(chunk);
-      size += buffer.length;
-      if (size > 64 * 1024) throw new HttpError(413, 'body_too_large');
-      buffers.push(buffer);
-    }
-    return Buffer.concat(buffers).toString();
-  };
+}
+
+// A webhook signature covers the original bytes, including whitespace.
+export async function readRawBody(request, type, limit = 64 * 1024) {
+  requireType(request, type);
+  const supplied = request.rawBody ?? request.body;
+  if (supplied !== undefined) {
+    if (!Buffer.isBuffer(supplied) && typeof supplied !== 'string') throw new HttpError(400, 'raw_body_required');
+    if (Buffer.byteLength(supplied) > limit) throw new HttpError(413, 'body_too_large');
+    return Buffer.from(supplied);
+  }
+  let size = 0;
+  const buffers = [];
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    const buffer = Buffer.from(chunk);
+    size += buffer.length;
+    if (size > limit) throw new HttpError(413, 'body_too_large');
+    buffers.push(buffer);
+  }
+  return Buffer.concat(buffers);
+}
+
+export async function readBody(request, type) {
   // Express or a similar host may already have parsed the request.
-  if (request.body && typeof request.body === 'object' && !Buffer.isBuffer(request.body)) return request.body;
-  const raw = typeof request.body === 'string' || Buffer.isBuffer(request.body)
-    ? request.body.toString()
-    : await read(request.iterator({ destroyOnReturn: false }));
+  if (request.body && typeof request.body === 'object' && !Buffer.isBuffer(request.body)) {
+    requireType(request, type);
+    return request.body;
+  }
+  const raw = (await readRawBody(request, type)).toString();
   if (type === 'application/x-www-form-urlencoded') {
     const body = Object.create(null);
     for (const [name, value] of new URLSearchParams(raw)) {
