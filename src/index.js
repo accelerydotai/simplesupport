@@ -14,9 +14,12 @@ import { internal } from './http.js';
 import { createWorker } from './worker.js';
 import { workerClient } from './worker-client.js';
 import { createVoiceSupport, hasDirectory } from './voice.js';
-import { mailboxFor, resendSender } from './resend.js';
+import { mailboxFor } from './email.js';
+import { resendSender } from './resend.js';
+import { sendgridSender, sendgridWebhook } from './sendgrid.js';
 import { emailResponder, mailWorkerRoutes } from './mail.js';
 import { resendReceiver, resendWebhook } from './resend-inbound.js';
+import { keyFor } from './requests.js';
 
 export { defineSupportAction } from './agent.js';
 
@@ -39,6 +42,18 @@ function supportState(env, options) {
   }));
 }
 
+function mailProvider(env) {
+  const provider = env.SUPPORT_MAIL_PROVIDER ?? 'resend';
+  if (provider !== 'resend' && provider !== 'sendgrid') throw new Error('Invalid SUPPORT_MAIL_PROVIDER');
+  return provider;
+}
+
+function mailSender(env, options) {
+  if (options.sendMail) return options.sendMail;
+  return mailProvider(env) === 'sendgrid'
+    ? sendgridSender(env, options.sendgridFetch) : resendSender(env);
+}
+
 export function createSupportAgent(config, options = {}) {
   const products = registry(config);
   const env = options.env ?? process.env;
@@ -47,7 +62,7 @@ export function createSupportAgent(config, options = {}) {
     [...products.byId.values()].some((item) => item.actions.includes(name));
   const state = ['set_support_contact', 'link_issue', 'reply_by_email'].some(enabled) ? supportState(env, options) : undefined;
   const replyByEmail = enabled('reply_by_email') && emailResponder({
-    products, state, sendMail: options.sendMail ?? resendSender(env), recipient: mailboxFor(env),
+    products, state, sendMail: mailSender(env, options), recipient: mailboxFor(env),
   });
   return createAgent({ products, github, actions: config.actions, state, replyByEmail });
 }
@@ -57,7 +72,7 @@ function cloudQueue(env, projectId, { setting, name, route, field }) {
   const parent = queue.queuePath(projectId, requireSetting(env, 'SUPPORT_REGION'), requireSetting(env, setting));
   const audience = new URL(requireSetting(env, 'SUPPORT_WORKER_URL')).origin;
   const serviceAccountEmail = requireSetting(env, 'SUPPORT_TASK_CALLER');
-  return async (id) => {
+  return async (id, input = { [field]: id }) => {
     try {
       await queue.createTask({
         parent, task: {
@@ -66,7 +81,7 @@ function cloudQueue(env, projectId, { setting, name, route, field }) {
           httpRequest: {
             httpMethod: 'POST', url: `${audience}${internal}/${route}`,
             headers: { 'content-type': 'application/json' },
-            body: Buffer.from(JSON.stringify({ [field]: id })),
+            body: Buffer.from(JSON.stringify(input)),
             oidcToken: { audience, serviceAccountEmail },
           },
         },
@@ -87,9 +102,12 @@ export function createSupportHandler(config, options = {}) {
   const projectId = requireSetting(env, 'SUPPORT_PROJECT');
   const state = supportState(env, options);
   const verifyCallers = [...products.byId.values()].some((item) => hasDirectory(item, config));
+  const provider = mailProvider(env);
   const useResend = env.SUPPORT_RESEND_RECEIVING === 'true';
-  if (useResend !== Boolean(products.mailProducts.size)) {
-    throw new Error('Enable Resend receiving and configure mailProductIds together');
+  const useSendGrid = env.SUPPORT_SENDGRID_RECEIVING === 'true';
+  if ((useResend && provider !== 'resend') || (useSendGrid && provider !== 'sendgrid') ||
+    (useResend || useSendGrid) !== Boolean(products.mailProducts.size)) {
+    throw new Error('Enable receiving for the selected email provider and configure mailProductIds together');
   }
 
   if (role === 'intake') {
@@ -101,9 +119,18 @@ export function createSupportHandler(config, options = {}) {
       throw new Error('Invalid ring timeout or call time limit');
     }
     const needsWorker = verifyCallers || products.mailProducts.size || [...products.byId.values()].some((item) => item.voice.mode === 'ai');
-    const emailRoutes = useResend ? resendWebhook(env, options.enqueueMail ?? cloudQueue(env, projectId, {
-      setting: 'SUPPORT_MAIL_QUEUE', name: 'resend', route: 'resend', field: 'emailId',
-    })) : undefined;
+    let emailRoutes;
+    if (useResend) {
+      emailRoutes = resendWebhook(env, options.enqueueMail ?? cloudQueue(env, projectId, {
+        setting: 'SUPPORT_MAIL_QUEUE', name: 'resend', route: 'resend', field: 'emailId',
+      }));
+    }
+    if (useSendGrid) {
+      const enqueue = options.enqueueMail ?? cloudQueue(env, projectId, {
+        setting: 'SUPPORT_MAIL_QUEUE', name: 'sendgrid', route: 'sendgrid',
+      });
+      emailRoutes = sendgridWebhook(env, (mail) => enqueue(keyFor(mail.to, mail.from, mail.messageId), mail));
+    }
     return createIntake({
       config, state, products, worker: needsWorker ? workerClient(env) : undefined,
       emailRoutes, numbers: forwardingNumbers(env, products),
@@ -133,7 +160,7 @@ export function createSupportHandler(config, options = {}) {
     apiKey: requireSetting(env, 'SUPPORT_OPENAI_API_KEY'),
     transcriptionModel: config.transcriptionModel, summaryModel: config.summaryModel, voiceModel: config.voiceModel,
   });
-  const sendMail = verifyCallers || products.mailProducts.size ? options.sendMail ?? resendSender(env) : undefined;
+  const sendMail = verifyCallers || products.mailProducts.size ? mailSender(env, options) : undefined;
   const voice = createVoiceSupport({ config, state, products, github, sendMail, model });
   const mailRoutes = products.mailProducts.size ? mailWorkerRoutes({
     state, products, config, sendMail, model, adapter: adapters.github, publicBaseUrl: requireSetting(env, 'SUPPORT_PUBLIC_URL'),

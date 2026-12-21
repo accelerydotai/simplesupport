@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { requireSetting } from './config.js';
 import { HttpError, prefix, readRawBody, reply } from './http.js';
 import { extract, headers, sizeLimit } from './mail-content.js';
-import { address, incoming, mailboxFor, messageId } from './resend.js';
+import { address, incoming, mailboxFor, messageId } from './email.js';
 
 const metadata = z.object({
   to: z.array(address).length(1),

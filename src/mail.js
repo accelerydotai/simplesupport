@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { HttpError, internal, readBody, reply } from './http.js';
-import { incoming } from './resend.js';
+import { incoming } from './email.js';
 import { keyFor, productKey } from './requests.js';
 import { fileTicket } from './tickets.js';
 
@@ -113,7 +113,7 @@ export function mailWorkerRoutes({ state, products, config, sendMail, model, ada
 
   async function receive(input) {
     const mail = validate(incoming, input);
-    if (mail.to !== recipient) throw new HttpError(400, 'wrong_support_mailbox');
+    if (mail.to !== recipient || mail.from.toLowerCase() === recipient) throw new HttpError(400, 'wrong_support_mailbox');
     const id = idFor(recipient, mail.from, mail.messageId);
     return state.withMail(id, { stage: 'received' }, async (current, save) => {
       if (current.done) return { accepted: true };
@@ -215,8 +215,12 @@ export function mailWorkerRoutes({ state, products, config, sendMail, model, ada
     return mail ? receive(mail) : { accepted: false };
   }
 
-  return Object.fromEntries(Object.entries({ resend: processResend, form, submit }).map(([name, action]) => [
-    `POST ${internal}/${name}`, async (req, res) => reply(res, 200, await action(await readBody(req, 'application/json'))),
+  const provider = resend ? { resend: processResend } : { sendgrid: receive };
+  return Object.fromEntries(Object.entries({ ...provider, form, submit }).map(([name, action]) => [
+    `POST ${internal}/${name}`, async (req, res) => {
+      const limit = name === 'sendgrid' ? 128 * 1024 : undefined;
+      reply(res, 200, await action(await readBody(req, 'application/json', limit)));
+    },
   ]));
 }
 

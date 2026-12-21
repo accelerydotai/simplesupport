@@ -21,6 +21,7 @@ For this install, use the default npm registry for the `@accelerydotai` scope. T
 - After consent, callers can choose an existing request. An eight-digit code goes to the email their application account already verified. They hear only their own open titles and choose one by keypad. The worker comments on that issue with a Google Cloud access-controlled transcript link.
 - Choose screened operator calls or an automated assistant for each product. Twilio handles speech and playback. SimpleSupport uses OpenAI or your own reply function for conversation.
 - [Receive mail directly in Resend or forward an existing mailbox](conversations.md#receive-mail-in-cloud-run) to run email support entirely in Cloud Run. SimpleSupport verifies the webhook and the original recipient, then sends a private link to a product-specific support form. Subsequent emails and calls can continue that issue. Staff can reply through the authenticated API.
+- [Experimental SendGrid support](conversations.md#experimental-sendgrid) can send and receive support email using Twilio SendGrid.
 
 Upgrading an existing installation? Follow the [1.0 migration guide](phone-support-implementation.md#upgrade-to-10).
 

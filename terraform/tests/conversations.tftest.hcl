@@ -137,3 +137,42 @@ run "reject_forwarding_to_same_address" {
   }
   expect_failures = [terraform_data.email_configuration]
 }
+
+run "experimental_sendgrid" {
+  command = plan
+  variables {
+    enable_email           = true
+    enable_email_receiving = true
+    enable_email_replies   = true
+    email_provider         = "sendgrid"
+    support_mailbox        = "help@product.example"
+    sendgrid_forward_to    = "help@parse.product.example"
+  }
+
+  assert {
+    condition = (
+      output.resend_webhook == null &&
+      endswith(output.sendgrid_webhook, "/support/email/sendgrid") &&
+      length(google_cloud_tasks_queue.mail) == 1 &&
+      local.runtime_env.intake.SUPPORT_SENDGRID_FORWARD_TO == var.sendgrid_forward_to &&
+      alltrue([for role in ["agent", "worker", "intake"] : local.runtime_env[role].SUPPORT_MAIL_PROVIDER == "sendgrid"]) &&
+      alltrue([for role in ["worker", "intake"] : local.runtime_env[role].SUPPORT_SENDGRID_RECEIVING == "true"]) &&
+      local.credential_slots["sendgrid-webhook-public-key"].role == "intake" &&
+      local.credential_slots["sendgrid-api-key"].role == "worker" &&
+      local.credential_slots["sendgrid-reply-key"].role == "agent" &&
+      !contains(keys(output.secret_ids), "resend-api-key")
+    )
+    error_message = "SendGrid must use the existing private mail queue and isolated provider credentials."
+  }
+}
+
+run "reject_forwarding_for_wrong_provider" {
+  command = plan
+  variables {
+    enable_email           = true
+    enable_email_receiving = true
+    support_mailbox        = "help@product.example"
+    sendgrid_forward_to    = "help@parse.product.example"
+  }
+  expect_failures = [terraform_data.email_configuration]
+}

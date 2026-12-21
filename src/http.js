@@ -37,13 +37,13 @@ export async function readRawBody(request, type, limit = 64 * 1024) {
   return Buffer.concat(buffers);
 }
 
-export async function readBody(request, type) {
+export async function readBody(request, type, limit) {
   // Express or a similar host may already have parsed the request.
   if (request.body && typeof request.body === 'object' && !Buffer.isBuffer(request.body)) {
     requireType(request, type);
     return request.body;
   }
-  const raw = (await readRawBody(request, type)).toString();
+  const raw = (await readRawBody(request, type, limit)).toString();
   if (type === 'application/x-www-form-urlencoded') {
     const body = Object.create(null);
     for (const [name, value] of new URLSearchParams(raw)) {

@@ -45,6 +45,14 @@ variable "enable_email_receiving" {
   type    = bool
   default = false
 }
+variable "email_provider" {
+  type    = string
+  default = "resend"
+}
+variable "sendgrid_forward_to" {
+  type    = string
+  default = null
+}
 variable "support_mailbox" {
   type    = string
   default = null
@@ -71,6 +79,8 @@ module "support" {
   github_user_authorization   = var.github_user_authorization
   enable_ai_voice             = var.enable_ai_voice
   enable_operator_forwarding  = var.enable_operator_forwarding
+  email_provider              = var.email_provider
+  sendgrid_forward_to         = var.sendgrid_forward_to
   enable_email                = var.enable_email
   enable_email_receiving      = var.enable_email_receiving
   support_mailbox             = var.support_mailbox

@@ -19,6 +19,11 @@ output "resend_webhook" {
   description = "Subscribe this URL to email.received. Available at bootstrap so the signing secret can be set before deploying the image."
 }
 
+output "sendgrid_webhook" {
+  value       = local.sendgrid_inbound ? "${local.public_url}/support/email/sendgrid" : null
+  description = "Experimental SendGrid Inbound Parse endpoint. Available during bootstrap."
+}
+
 output "agent_url" {
   value = try(google_cloud_run_v2_service.support["agent"].uri, null)
 }

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import { mailboxFor, resendSender } from '../src/resend.js';
+import { mailboxFor } from '../src/email.js';
+import { resendSender } from '../src/resend.js';
 import { mailbox, caller, parseInvite, post, sid, stack, verifiedEmail } from '../test-utils/stack.js';
 
 const email = (fields = {}) => ({

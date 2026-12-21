@@ -1,6 +1,6 @@
 # Calls, ongoing requests and Resend email
 
-SimpleSupport uses Resend for all support email and requires an explicitly configured mailbox for email delivery. Install and pin the package using the [installation guide](phone-support-implementation.md#install-in-a-new-project).
+SimpleSupport uses Resend by default for support email and requires an explicitly configured mailbox. [Experimental SendGrid support](#experimental-sendgrid) can also send and receive email. Install and pin the package using the [installation guide](phone-support-implementation.md#install-in-a-new-project).
 
 ## Decide what each service can do
 
@@ -94,6 +94,8 @@ The separate `supportVoiceSessions` collection holds temporary dialogue, selecti
 
 ## Receive mail in Cloud Run
 
+These steps configure Resend. See [Experimental SendGrid](#experimental-sendgrid) for the SendGrid setup.
+
 1. For direct receiving, configure the mailbox’s domain or subdomain in Resend and leave `resend_forward_to` unset. To keep an existing mailbox provider, forward that exact address to a dedicated Resend receiving address and set `resend_forward_to` to the full destination. A username alone also works with the team’s managed `resend.app` subdomain. [Resend custom domains](https://resend.com/docs/dashboard/receiving/custom-domains) · [Resend receiving addresses](https://resend.com/docs/dashboard/receiving/introduction)
 2. Set `enable_email` and `enable_email_receiving`, configure `mailProductIds`, and bootstrap the module. Get `resend_webhook` and `secret_ids` from `terraform output -json support`.
 3. Create a webhook for **email.received** at `resend_webhook`. Populate the Secret Manager slots before deploying the image. [Create a Resend receiving webhook](https://resend.com/docs/dashboard/receiving/create-receiving-webhook)
@@ -113,6 +115,25 @@ Keep your existing Proton MX records. In Proton Mail settings, open **Forward an
 Intake [verifies the Svix signature](https://resend.com/docs/webhooks/verify-webhooks-requests) on the raw JSON and checks the destination before enqueueing a named Cloud Task. Only the provider email ID enters the queue. The authenticated worker [retrieves the message](https://resend.com/docs/api-reference/emails/retrieve-received-email), checks the destination again, requires the original `To` to match the exact support address and rejects explicit DMARC failures. It never downloads attachments. Cloud Tasks retries temporary failures. A successful webhook response means the event was queued or intentionally filtered. Check the mail queue and worker logs for processing failures. An authorized worker operator can replay a previously routed message by posting `{"emailId":"<Resend email UUID>"}` to `/support/internal/resend`. The normal filters and thread deduplication still apply.
 
 For a host-managed deployment, set `SUPPORT_MAILBOX` and `SUPPORT_RESEND_RECEIVING=true` on intake and worker. Set `SUPPORT_RESEND_FORWARD_TO` on both when receiving forwarded mail. Set `SUPPORT_RESEND_WEBHOOK_SECRET` and `SUPPORT_MAIL_QUEUE` on intake. Preserve the exact request bytes in `req.rawBody` if middleware parses JSON. Set `SUPPORT_MAILBOX` and `SUPPORT_RESEND_API_KEY` on the worker and on a reply-enabled agent, using the privileges above.
+
+## Experimental SendGrid
+
+SimpleSupport can use Twilio SendGrid for verification codes, support form invitations, and staff replies, plus inbound email through Inbound Parse. This integration first ships in the `1.1.0-rc.1` preview. Test it on a dedicated dev mailbox before using it for customer traffic.
+
+```sh
+npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@1.1.0-rc.1
+```
+
+1. Set `email_provider = "sendgrid"`, `enable_email = true`, and `support_mailbox` to your exact support address. Verify its sending domain in SendGrid. Populate `sendgrid-api-key` for the worker with a Mail Send API key. If you enable `enable_email_replies`, populate `sendgrid-reply-key` with a separate Mail Send key for the agent. [Mail Send API](https://www.twilio.com/docs/sendgrid/api-reference/mail-send/mail-send)
+2. To receive mail, enable `enable_email_receiving` and configure `mailProductIds`. Point the receiving hostname’s MX record to SendGrid. For direct receiving, use the support mailbox on that hostname. To keep Proton or another mailbox provider, use a dedicated receiving subdomain and set `sendgrid_forward_to` to the full address there. Configure forwarding for only your support mailbox and preserve the original `To` header. Leave `resend_forward_to` unset. [SendGrid Inbound Parse setup](https://www.twilio.com/docs/sendgrid/for-developers/parsing-email/setting-up-the-inbound-parse-webhook)
+3. Bootstrap Terraform and set the Inbound Parse URL to the `sendgrid_webhook` output. Enable **Send Raw** and attach a security policy with signature verification enabled. Save the policy’s public verification key in the `sendgrid-webhook-public-key` slot. SimpleSupport accepts a PEM public key or the Base64-encoded public key returned by SendGrid. [SendGrid webhook security](https://www.twilio.com/docs/sendgrid/for-developers/parsing-email/securing-your-parse-webhooks)
+4. Deploy, send a test from another account, submit the form, and reply to the same email thread. Verify the follow-up comment and a staff reply. When migrating an existing inbox, drain its pending mail tasks and review Terraform’s provider credential changes before switching the webhook or forwarding rule.
+
+Intake verifies the timestamp and signature against the original multipart bytes. It requires the configured envelope recipient and original `To` address. At least one provider-reported SPF or DKIM pass must match the exact sender domain. Forwarding often changes the SPF identity, so forwarded mail generally needs a matching DKIM pass. This strict check can exclude legitimate senders whose mail uses a different signing subdomain.
+
+The SendGrid webhook limit is 10 MiB, including MIME and attachments. Cloud Tasks carries the normalized sender, recipient, message IDs, subject, and up to 12,000 characters of text to the authenticated worker. Raw MIME and attachments stay out of tasks and tickets. Thread matching uses the original message IDs preserved in `References` or `In-Reply-To`. A client that drops those IDs may start a new request. SendGrid delivery acknowledgements are not retried after an ambiguous send because the original message may have been accepted.
+
+For a host-managed deployment, set `SUPPORT_MAIL_PROVIDER=sendgrid` and `SUPPORT_MAILBOX`. Set `SUPPORT_SENDGRID_API_KEY` on the worker and, with a separate key, on a reply-enabled agent. Set `SUPPORT_SENDGRID_RECEIVING=true` on intake and worker for inbound email. On intake set `SUPPORT_SENDGRID_WEBHOOK_PUBLIC_KEY`, `SUPPORT_MAIL_QUEUE`, and `SUPPORT_SENDGRID_FORWARD_TO` when forwarding. Middleware must preserve the original multipart bytes in `req.rawBody` if it parses the request before SimpleSupport.
 
 ## Email thread lifecycle
 

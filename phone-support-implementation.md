@@ -132,6 +132,7 @@ Use an existing billed Google Cloud project, a Twilio number, and an OpenAI proj
 | `resend-api-key` | Provider credential for verification codes and form links. The private worker also needs Resend read access when using [cloud email delivery](conversations.md#receive-mail-in-cloud-run). |
 | `resend-webhook-secret` | Signing secret for the intake service's `email.received` webhook. Provisioned when `enable_email_receiving` is enabled. |
 | `resend-reply-key` | Separate domain-restricted sending key for the private agent when using `enable_email_replies`. |
+| `sendgrid-api-key`, `sendgrid-reply-key`, `sendgrid-webhook-public-key` | Mail Send credentials and the Inbound Parse verification key for [experimental SendGrid](conversations.md#experimental-sendgrid). |
 | `twilio-media` | JSON object with `keySid` and `keySecret`. |
 | `openai-api-key` | The OpenAI project API key, with no trailing newline. |
 | `github-worker`, `github-agent` | For a product-owned App, a JSON object with `appId`, `privateKey` (PEM text), and `installations`. Each installation token is restricted to one repository with Issues write access. |

@@ -84,13 +84,33 @@ variable "enable_operator_forwarding" {
 
 variable "enable_email" {
   type        = bool
-  description = "Enable Resend delivery for account verification and support email."
+  description = "Enable email delivery for account verification and support email."
   default     = false
+}
+
+variable "email_provider" {
+  type        = string
+  description = "Provider for support email. SendGrid support is experimental."
+  default     = "resend"
+  validation {
+    condition     = contains(["resend", "sendgrid"], var.email_provider)
+    error_message = "Choose resend or sendgrid."
+  }
+}
+
+variable "sendgrid_forward_to" {
+  type        = string
+  description = "Optional full SendGrid receiving address for forwarded mail. Leave unset for direct receiving."
+  default     = null
+  validation {
+    condition     = var.sendgrid_forward_to == null ? true : length(var.sendgrid_forward_to) <= 254 && can(regex("^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$", var.sendgrid_forward_to))
+    error_message = "Supply the full SendGrid receiving address."
+  }
 }
 
 variable "enable_email_receiving" {
   type        = bool
-  description = "Provision the Resend receiving webhook and mail queue."
+  description = "Provision the selected provider’s receiving webhook and mail queue."
   default     = false
 }
 
@@ -116,7 +136,7 @@ variable "resend_forward_to" {
 
 variable "enable_email_replies" {
   type        = bool
-  description = "Provision a sending-only Resend key for the agent's opt-in reply_by_email action."
+  description = "Provision a separate sending key for the agent's opt-in reply_by_email action."
   default     = false
 }
 

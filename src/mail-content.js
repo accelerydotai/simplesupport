@@ -1,4 +1,4 @@
-import { incoming, messageId } from './resend.js';
+import { incoming, messageId } from './email.js';
 
 export const sizeLimit = 10 * 1024 * 1024;
 export const headers = [
