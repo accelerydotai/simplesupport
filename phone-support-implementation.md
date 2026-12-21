@@ -1,6 +1,6 @@
 # SimpleSupport implementation
 
-The `1.0.0-rc.4` preview supports verified returning callers, automated conversations and [email through Resend](conversations.md#receive-mail-in-cloud-run). See [Calls, ongoing requests and Resend email](conversations.md) for account mapping, provider settings, the support form and development inbox isolation.
+SimpleSupport 1.0 supports verified returning callers, automated conversations and [email through Resend](conversations.md#receive-mail-in-cloud-run). See [Calls, ongoing requests and Resend email](conversations.md) for account mapping, provider settings, the support form and development inbox isolation.
 
 SimpleSupport is a versioned Node.js package embedded by each product. The package also ships a Terraform module that provisions the support services in an existing Google Cloud project. Run the webhook intake, recording worker, and agent API as separate Cloud Run services. Each deployment owns its phone configuration, credentials, data, and ticket destinations.
 
@@ -62,7 +62,7 @@ In the npm package settings, add a GitHub Actions trusted publisher for organiza
 Use Node.js 22 or newer. Install the pinned version from the public npm registry. Include Zod if you use the sample custom action.
 
 ```sh
-npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@0.1.1 zod@4
+npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@1.0.0 zod@4
 ```
 
 Use the default npm registry for the `@accelerydotai` scope. This alias preserves the `simplesupport` import and the `node_modules/simplesupport/terraform` module path.
@@ -72,7 +72,7 @@ Use the default npm registry for the `@accelerydotai` scope. This alias preserve
 The same version is available as a public tarball without registry credentials.
 
 ```sh
-npm install --save-exact simplesupport@https://github.com/accelerydotai/simplesupport/releases/download/v0.1.1/accelerydotai-simplesupport-0.1.1.tgz zod@4
+npm install --save-exact simplesupport@https://github.com/accelerydotai/simplesupport/releases/download/v1.0.0/accelerydotai-simplesupport-1.0.0.tgz zod@4
 ```
 
 ### Install from GitHub Packages
@@ -87,7 +87,7 @@ For an authenticated registry install, add these lines to `.npmrc` in the applic
 Set `NODE_AUTH_TOKEN` in your shell to a GitHub personal access token (classic) with `read:packages` and access to the package. Install the pinned version under the local `simplesupport` alias so application imports and the Terraform source path stay the same. Add Zod for the sample custom action. [GitHub Packages authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry#authenticating-to-github-packages)
 
 ```sh
-npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@0.1.1 zod@4
+npm install --save-exact simplesupport@npm:@accelerydotai/simplesupport@1.0.0 zod@4
 ```
 
 ### Configure the installed package
@@ -108,6 +108,13 @@ cp node_modules/simplesupport/example/deployment/main.tf ./infra/support/main.tf
 
 For direct integration into a Node HTTP server, import `createSupportHandler` from `simplesupport` and mount it at the application root. The supplied Dockerfile is ready for the separate support services.
 
+## Upgrade to 1.0
+
+1. Use Node.js 22 or newer. Pin the new package and regenerate the lockfile. Keep the existing Terraform state and review the plan before applying.
+2. Deployments upgrading from 0.1.x need to set up the `twilio-webhook-keys` Secret Manager slot and Twilio SharedKey rules for both Voice and recording callbacks. Keep the Twilio recording API key for media access. Coordinate the webhook signing switch with the rollout and verify both callbacks afterward. [Twilio webhook signing setup](#configure-and-rotate-twilio-webhook-signing-keys)
+3. Keep the current repository, labels, and GitHub authorization mode when carrying over deployment settings. To adopt a public GitHub App, set up its authorization database and complete Device Flow before enabling it in the deployed worker. [Public GitHub App setup](#use-a-public-github-app)
+4. For email or caller verification, supply `support_mailbox` explicitly and configure Resend. If you ran an earlier preview with Proton SMTP or Bridge, replace the legacy Terraform inputs and use the signed Resend webhook for incoming mail. [Email migration and setup](conversations.md#receive-mail-in-cloud-run)
+
 ## Deploy
 
 Use an existing billed Google Cloud project, a Twilio number, and an OpenAI project. Choose the manual steps below or [deploy from GitHub Actions](#deploy-from-github-actions). The manual commands use `infra/support` and `Dockerfile.support` from the install walkthrough. In a SimpleSupport checkout, use `example/deployment` and `example/Dockerfile` instead.
@@ -123,7 +130,7 @@ Use an existing billed Google Cloud project, a Twilio number, and an OpenAI proj
 | `twilio-webhook-keys` | JSON object keyed by Twilio SharedKey ID, with a `secret` and optional `algorithm` for each key. The algorithm defaults to `HMAC_SHA256`. |
 | `forwarding` | JSON object mapping forwarding references to E.164 numbers when operator forwarding is enabled. |
 | `resend-api-key` | Provider credential for verification codes and form links. The private worker also needs Resend read access when using [cloud email delivery](conversations.md#receive-mail-in-cloud-run). |
-| `resend-webhook-secret` | Signing secret for the intake service's `email.received` webhook. Provisioned only with `resend_forward_to`. |
+| `resend-webhook-secret` | Signing secret for the intake service's `email.received` webhook. Provisioned when `enable_email_receiving` is enabled. |
 | `resend-reply-key` | Separate domain-restricted sending key for the private agent when using `enable_email_replies`. |
 | `twilio-media` | JSON object with `keySid` and `keySecret`. |
 | `openai-api-key` | The OpenAI project API key, with no trailing newline. |
@@ -133,7 +140,7 @@ The deployment enables daily Firestore backups with four weeks of backup retenti
 
 ## Configure and rotate Twilio webhook signing keys
 
-Starting with `1.0.0-rc.1`, Voice and recording webhooks require a Twilio SharedKey signature. The `twilio-webhook-keys` secret replaces the webhook Auth Token setting from `0.1.1`. Configure at least one key and its algorithm using the JSON map below. In a host-managed deployment, set `SUPPORT_TWILIO_WEBHOOK_KEYS` to this value. Use the recording API key in `twilio-media` for downloads and deletion. [Twilio SharedKeys](https://www.twilio.com/docs/usage/webhooks/webhook-shared-keys)
+In SimpleSupport 1.0, Voice and recording webhooks require a Twilio SharedKey signature. The `twilio-webhook-keys` secret replaces the webhook Auth Token setting from `0.1.1`. Configure at least one key and its algorithm using the JSON map below. In a host-managed deployment, set `SUPPORT_TWILIO_WEBHOOK_KEYS` to this value. Use the recording API key in `twilio-media` for downloads and deletion. [Twilio SharedKeys](https://www.twilio.com/docs/usage/webhooks/webhook-shared-keys)
 
 ```json
 {

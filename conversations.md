@@ -1,10 +1,6 @@
 # Calls, ongoing requests and Resend email
 
-The `1.0.0-rc.4` source preview uses Resend for all support email and requires an explicitly configured mailbox. Check `npm view @accelerydotai/simplesupport dist-tags` before installing a preview from npm. Keep consuming applications pinned to a tested version. From a checkout you can run `npm ci`, `npm test` and `npm pack`, then install the resulting local archive in a test project with `npm install --save-exact /path/to/simplesupport-1.0.0-rc.4.tgz`.
-
-For a development Docker build using the local archive, place it in the consumer's build context as `preview.tgz`. Install it there with `npm install --save-exact ./preview.tgz` so the lockfile uses a relative path. In the [consumer Dockerfile](example/Dockerfile.consumer), copy `preview.tgz` alongside `package.json` and `package-lock.json` before `npm ci`. If your `.dockerignore` excludes tarballs, add an exception for `!preview.tgz` only. Keep `.env`, local credentials and Terraform state out of the build. Once the version is published, pin the registry version and remove the temporary Dockerfile change.
-
-The original operator configuration continues to work. For the full flow, copy [the conversations example](example/conversations.config.mjs) to `support.config.mjs`. Replace the sample numbers, names, labels and repository. Follow the [deployment guide](phone-support-implementation.md#deploy) for the base deployment, Twilio SharedKeys and GitHub authorization.
+SimpleSupport uses Resend for all support email and requires an explicitly configured mailbox for email delivery. Install and pin the package using the [installation guide](phone-support-implementation.md#install-in-a-new-project).
 
 ## Decide what each service can do
 

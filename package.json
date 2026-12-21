@@ -1,6 +1,6 @@
 {
   "name": "simplesupport",
-  "version": "1.0.0-rc.4",
+  "version": "1.0.0",
   "description": "Embeddable phone and email support for Twilio, Resend, Google Cloud and GitHub",
   "type": "module",
   "engines": {
